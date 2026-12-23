@@ -1,0 +1,6 @@
+{
+  "name": "StoryPLE",
+  "description": "Offline arm64 story generator powered by a native Rust StoryPLE + BPE inference engine via JNI, with in-app model and tokenizer file pickers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

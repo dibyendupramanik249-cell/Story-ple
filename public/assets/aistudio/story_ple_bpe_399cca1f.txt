@@ -1,0 +1,1118 @@
+//! Custom Low-Latency CPU Story Transformer with Per-Layer Embeddings (PLE) + BPE Tokenizer
+//! Zero external dependencies (pure Rust std, Edition 2021).
+//!
+//! Compile:
+//!   rustc --edition 2021 -O -C target-cpu=native story_ple_bpe.rs -o story_ple_bpe
+//!
+//! Usage:
+//!   ./story_ple_bpe info <ckpt.bin|q8.bin>
+//!   ./story_ple_bpe quantize <in_f32.bin> <out_q8.bin>
+//!   ./story_ple_bpe generate <ckpt.bin|q8.bin> <tokenizer.bin> "<prompt>" [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--rep-pen R]
+//!
+//! Why BPE over byte-level?
+//!   Every token represents a full word or subword instead of a single character.
+//!   At 4K-8K vocab, the same context window holds ~3-4x more story text and CPU
+//!   generation runs ~3-4x faster in real words/second with sharper grammar & logic.
+
+use std::collections::HashMap;
+use std::env;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::time::Instant;
+
+const MAGIC_FP32: &[u8; 8] = b"SPLE_F32";
+const MAGIC_INT8: &[u8; 8] = b"SPLE_I8_";
+const MAGIC_BPE: &[u8; 8] = b"SPLE_BPE";
+
+// ============================================================================
+// Binary I/O Helpers
+// ============================================================================
+
+#[inline]
+fn write_u32<W: Write>(w: &mut W, v: u32) -> std::io::Result<()> {
+    w.write_all(&v.to_le_bytes())
+}
+
+#[inline]
+fn write_f32<W: Write>(w: &mut W, v: f32) -> std::io::Result<()> {
+    w.write_all(&v.to_le_bytes())
+}
+
+#[inline]
+fn read_u16<R: Read>(r: &mut R) -> std::io::Result<u16> {
+    let mut b = [0u8; 2];
+    r.read_exact(&mut b)?;
+    Ok(u16::from_le_bytes(b))
+}
+
+#[inline]
+fn read_u32<R: Read>(r: &mut R) -> std::io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+#[inline]
+fn read_f32<R: Read>(r: &mut R) -> std::io::Result<f32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(f32::from_le_bytes(b))
+}
+
+fn write_f32_slice<W: Write>(w: &mut W, xs: &[f32]) -> std::io::Result<()> {
+    write_u32(w, xs.len() as u32)?;
+    for &x in xs {
+        write_f32(w, x)?;
+    }
+    Ok(())
+}
+
+fn read_f32_vec<R: Read>(r: &mut R) -> std::io::Result<Vec<f32>> {
+    let n = read_u32(r)? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(read_f32(r)?);
+    }
+    Ok(out)
+}
+
+// ============================================================================
+// Deterministic PRNG (Xorshift64*)
+// ============================================================================
+
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed },
+        }
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    #[inline]
+    fn next_f32(&mut self) -> f32 {
+        ((self.next_u64() >> 40) as f32) / ((1u64 << 24) as f32)
+    }
+}
+
+// ============================================================================
+// Zero-Dependency Byte-Level BPE Tokenizer (`SPLE_BPE`)
+// ============================================================================
+
+struct BpeTokenizer {
+    vocab: Vec<Vec<u8>>,
+    byte_to_id: [u32; 256],
+    merges: HashMap<(u32, u32), (u32, usize)>, // (a, b) -> (merged_id, priority_rank)
+}
+
+impl BpeTokenizer {
+    fn load(path: &str) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let mut r = BufReader::new(file);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != MAGIC_BPE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid SPLE_BPE tokenizer magic",
+            ));
+        }
+
+        let vocab_size = read_u32(&mut r)? as usize;
+        let mut vocab = Vec::with_capacity(vocab_size);
+        let mut byte_to_id = [0u32; 256];
+        for id in 0..vocab_size {
+            let len = read_u16(&mut r)? as usize;
+            let mut bytes = vec![0u8; len];
+            r.read_exact(&mut bytes)?;
+            if len == 1 {
+                byte_to_id[bytes[0] as usize] = id as u32;
+            }
+            vocab.push(bytes);
+        }
+
+        let n_merges = read_u32(&mut r)? as usize;
+        let mut merges = HashMap::with_capacity(n_merges);
+        for rank in 0..n_merges {
+            let a = read_u32(&mut r)?;
+            let b = read_u32(&mut r)?;
+            let merged = read_u32(&mut r)?;
+            merges.insert((a, b), (merged, rank));
+        }
+
+        Ok(Self {
+            vocab,
+            byte_to_id,
+            merges,
+        })
+    }
+
+    fn encode(&self, text: &str) -> Vec<usize> {
+        let mut tokens: Vec<u32> = text
+            .as_bytes()
+            .iter()
+            .map(|&b| self.byte_to_id[b as usize])
+            .collect();
+
+        loop {
+            if tokens.len() < 2 {
+                break;
+            }
+            let mut best_rank = usize::MAX;
+            let mut best_pair = (0u32, 0u32);
+            let mut best_merged = 0u32;
+            for i in 0..(tokens.len() - 1) {
+                let pair = (tokens[i], tokens[i + 1]);
+                if let Some(&(merged, rank)) = self.merges.get(&pair) {
+                    if rank < best_rank {
+                        best_rank = rank;
+                        best_pair = pair;
+                        best_merged = merged;
+                    }
+                }
+            }
+            if best_rank == usize::MAX {
+                break;
+            }
+            let mut next = Vec::with_capacity(tokens.len());
+            let mut i = 0;
+            while i < tokens.len() {
+                if i + 1 < tokens.len() && tokens[i] == best_pair.0 && tokens[i + 1] == best_pair.1 {
+                    next.push(best_merged);
+                    i += 2;
+                } else {
+                    next.push(tokens[i]);
+                    i += 1;
+                }
+            }
+            tokens = next;
+        }
+
+        tokens.into_iter().map(|id| id as usize).collect()
+    }
+
+    #[inline]
+    fn decode_token(&self, id: usize) -> &[u8] {
+        if id < self.vocab.len() {
+            &self.vocab[id]
+        } else {
+            &[]
+        }
+    }
+}
+
+// ============================================================================
+// Model Config & Binary Layout (`SPLE_F32` / `SPLE_I8_`)
+// ============================================================================
+
+#[derive(Clone, Debug)]
+struct ModelConfig {
+    vocab_size: usize,
+    d_model: usize,
+    n_layers: usize,
+    n_q_heads: usize,
+    n_kv_heads: usize,
+    d_ff: usize,
+    d_ple: usize,
+    max_seq_len: usize,
+    rms_eps: f32,
+    rope_theta: f32,
+    tie_embeddings: bool,
+}
+
+impl ModelConfig {
+    #[inline]
+    fn head_dim(&self) -> usize {
+        self.d_model / self.n_q_heads
+    }
+
+    #[inline]
+    fn q_dim(&self) -> usize {
+        self.n_q_heads * self.head_dim()
+    }
+
+    #[inline]
+    fn kv_dim(&self) -> usize {
+        self.n_kv_heads * self.head_dim()
+    }
+
+    #[inline]
+    fn kv_repeat(&self) -> usize {
+        self.n_q_heads / self.n_kv_heads
+    }
+
+    fn read_binary<R: Read>(r: &mut R) -> std::io::Result<Self> {
+        Ok(Self {
+            vocab_size: read_u32(r)? as usize,
+            d_model: read_u32(r)? as usize,
+            n_layers: read_u32(r)? as usize,
+            n_q_heads: read_u32(r)? as usize,
+            n_kv_heads: read_u32(r)? as usize,
+            d_ff: read_u32(r)? as usize,
+            d_ple: read_u32(r)? as usize,
+            max_seq_len: read_u32(r)? as usize,
+            rms_eps: read_f32(r)?,
+            rope_theta: read_f32(r)?,
+            tie_embeddings: read_u32(r)? != 0,
+        })
+    }
+
+    fn write_binary<W: Write>(&self, w: &mut W) -> std::io::Result<()> {
+        write_u32(w, self.vocab_size as u32)?;
+        write_u32(w, self.d_model as u32)?;
+        write_u32(w, self.n_layers as u32)?;
+        write_u32(w, self.n_q_heads as u32)?;
+        write_u32(w, self.n_kv_heads as u32)?;
+        write_u32(w, self.d_ff as u32)?;
+        write_u32(w, self.d_ple as u32)?;
+        write_u32(w, self.max_seq_len as u32)?;
+        write_f32(w, self.rms_eps)?;
+        write_f32(w, self.rope_theta)?;
+        write_u32(w, if self.tie_embeddings { 1 } else { 0 })?;
+        Ok(())
+    }
+
+    fn print_info(&self, format_label: &str) {
+        let v = self.vocab_size as u64;
+        let d = self.d_model as u64;
+        let l = self.n_layers as u64;
+        let q = self.q_dim() as u64;
+        let kv = self.kv_dim() as u64;
+        let ff = self.d_ff as u64;
+        let p = self.d_ple as u64;
+        let dense = v * d + l * (q * d + 2 * kv * d + d * q + 3 * ff * d + 2 * d) + d;
+        let ple_tables = l * v * p;
+        let ple_proj = l * (p * d + d * p + p);
+        let total = dense + ple_tables + ple_proj;
+        println!("=== StoryPLE Checkpoint ({}) ===", format_label);
+        println!(
+            "  vocab={}  d_model={}  layers={}  Q={}  KV={}  head_dim={}  d_ff={}  d_ple={}  ctx={}",
+            self.vocab_size,
+            self.d_model,
+            self.n_layers,
+            self.n_q_heads,
+            self.n_kv_heads,
+            self.head_dim(),
+            self.d_ff,
+            self.d_ple,
+            self.max_seq_len
+        );
+        println!(
+            "  total params: {} ({:.2}M) | dense={:.2}M | PLE tables={:.2}M | PLE proj={:.2}M",
+            total,
+            total as f64 / 1e6,
+            dense as f64 / 1e6,
+            ple_tables as f64 / 1e6,
+            ple_proj as f64 / 1e6
+        );
+    }
+}
+
+// ============================================================================
+// Matrices: FP32 & Per-Row Symmetric INT8
+// ============================================================================
+
+struct Matrix {
+    rows: usize,
+    cols: usize,
+    data: Vec<f32>,
+}
+
+impl Matrix {
+    #[inline]
+    fn row(&self, r: usize) -> &[f32] {
+        let s = r * self.cols;
+        &self.data[s..s + self.cols]
+    }
+
+    #[inline]
+    fn matvec(&self, x: &[f32], out: &mut [f32]) {
+        for (r, o) in out.iter_mut().enumerate() {
+            let row = self.row(r);
+            let mut acc = 0.0f32;
+            for (&w, &v) in row.iter().zip(x.iter()) {
+                acc += w * v;
+            }
+            *o = acc;
+        }
+    }
+
+    fn read_binary<R: Read>(r: &mut R) -> std::io::Result<Self> {
+        let rows = read_u32(r)? as usize;
+        let cols = read_u32(r)? as usize;
+        let mut data = Vec::with_capacity(rows * cols);
+        for _ in 0..(rows * cols) {
+            data.push(read_f32(r)?);
+        }
+        Ok(Self { rows, cols, data })
+    }
+
+    fn quantize_i8(&self) -> QuantMatrix {
+        let mut scales = Vec::with_capacity(self.rows);
+        let mut data = Vec::with_capacity(self.rows * self.cols);
+        for r in 0..self.rows {
+            let row = self.row(r);
+            let mut max_abs = 0.0f32;
+            for &v in row {
+                let a = v.abs();
+                if a > max_abs {
+                    max_abs = a;
+                }
+            }
+            let scale = if max_abs > 1e-12 { max_abs / 127.0 } else { 1.0 };
+            let inv = 1.0 / scale;
+            scales.push(scale);
+            for &v in row {
+                data.push((v * inv).round().clamp(-127.0, 127.0) as i8);
+            }
+        }
+        QuantMatrix {
+            rows: self.rows,
+            cols: self.cols,
+            scales,
+            data,
+        }
+    }
+}
+
+struct QuantMatrix {
+    rows: usize,
+    cols: usize,
+    scales: Vec<f32>,
+    data: Vec<i8>,
+}
+
+impl QuantMatrix {
+    #[inline]
+    fn row(&self, r: usize) -> &[i8] {
+        let s = r * self.cols;
+        &self.data[s..s + self.cols]
+    }
+
+    #[inline]
+    fn matvec(&self, x: &[f32], out: &mut [f32]) {
+        for (r, o) in out.iter_mut().enumerate() {
+            let row = self.row(r);
+            let mut acc = 0.0f32;
+            for (&q, &v) in row.iter().zip(x.iter()) {
+                acc += (q as f32) * v;
+            }
+            *o = acc * self.scales[r];
+        }
+    }
+
+    #[inline]
+    fn copy_row_dequant(&self, r: usize, out: &mut [f32]) {
+        let s = self.scales[r];
+        for (o, &q) in out.iter_mut().zip(self.row(r).iter()) {
+            *o = (q as f32) * s;
+        }
+    }
+
+    fn write_binary<W: Write>(&self, w: &mut W) -> std::io::Result<()> {
+        write_u32(w, self.rows as u32)?;
+        write_u32(w, self.cols as u32)?;
+        for &s in &self.scales {
+            write_f32(w, s)?;
+        }
+        let bytes: Vec<u8> = self.data.iter().map(|&q| q as u8).collect();
+        w.write_all(&bytes)
+    }
+
+    fn read_binary<R: Read>(r: &mut R) -> std::io::Result<Self> {
+        let rows = read_u32(r)? as usize;
+        let cols = read_u32(r)? as usize;
+        let mut scales = Vec::with_capacity(rows);
+        for _ in 0..rows {
+            scales.push(read_f32(r)?);
+        }
+        let mut bytes = vec![0u8; rows * cols];
+        r.read_exact(&mut bytes)?;
+        let data = bytes.into_iter().map(|b| b as i8).collect();
+        Ok(Self {
+            rows,
+            cols,
+            scales,
+            data,
+        })
+    }
+}
+
+// ============================================================================
+// Core Math Ops
+// ============================================================================
+
+#[inline]
+fn silu(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
+
+#[inline]
+fn rmsnorm(x: &[f32], weight: &[f32], eps: f32, out: &mut [f32]) {
+    let mut ss = 0.0f32;
+    for &v in x {
+        ss += v * v;
+    }
+    let inv = 1.0 / ((ss / x.len() as f32) + eps).sqrt();
+    for i in 0..x.len() {
+        out[i] = x[i] * inv * weight[i];
+    }
+}
+
+#[inline]
+fn apply_rope(vec: &mut [f32], n_heads: usize, head_dim: usize, pos: usize, theta: f32) {
+    let half = head_dim / 2;
+    for h in 0..n_heads {
+        let base = h * head_dim;
+        for i in 0..half {
+            let freq = 1.0 / theta.powf((2 * i) as f32 / head_dim as f32);
+            let (s, c) = ((pos as f32) * freq).sin_cos();
+            let x0 = vec[base + i];
+            let x1 = vec[base + i + half];
+            vec[base + i] = x0 * c - x1 * s;
+            vec[base + i + half] = x0 * s + x1 * c;
+        }
+    }
+}
+
+fn softmax_inplace(xs: &mut [f32]) {
+    let mut max_v = f32::NEG_INFINITY;
+    for &x in xs.iter() {
+        if x > max_v {
+            max_v = x;
+        }
+    }
+    let mut sum = 0.0f32;
+    for x in xs.iter_mut() {
+        *x = (*x - max_v).exp();
+        sum += *x;
+    }
+    let inv = 1.0 / sum.max(1e-12);
+    for x in xs.iter_mut() {
+        *x *= inv;
+    }
+}
+
+// ============================================================================
+// KV-Cache
+// ============================================================================
+
+struct KvCache {
+    kv_dim: usize,
+    max_seq_len: usize,
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+}
+
+impl KvCache {
+    fn new(cfg: &ModelConfig) -> Self {
+        let kv_dim = cfg.kv_dim();
+        let cap = cfg.max_seq_len * kv_dim;
+        Self {
+            kv_dim,
+            max_seq_len: cfg.max_seq_len,
+            k: (0..cfg.n_layers).map(|_| vec![0.0; cap]).collect(),
+            v: (0..cfg.n_layers).map(|_| vec![0.0; cap]).collect(),
+        }
+    }
+
+    #[inline]
+    fn store(&mut self, layer: usize, pos: usize, k_vec: &[f32], v_vec: &[f32]) {
+        assert!(pos < self.max_seq_len, "KV cache overflow");
+        let s = pos * self.kv_dim;
+        self.k[layer][s..s + self.kv_dim].copy_from_slice(k_vec);
+        self.v[layer][s..s + self.kv_dim].copy_from_slice(v_vec);
+    }
+
+    #[inline]
+    fn k_slice(&self, layer: usize, pos: usize, kv_head: usize, head_dim: usize) -> &[f32] {
+        let s = pos * self.kv_dim + kv_head * head_dim;
+        &self.k[layer][s..s + head_dim]
+    }
+
+    #[inline]
+    fn v_slice(&self, layer: usize, pos: usize, kv_head: usize, head_dim: usize) -> &[f32] {
+        let s = pos * self.kv_dim + kv_head * head_dim;
+        &self.v[layer][s..s + head_dim]
+    }
+}
+
+// ============================================================================
+// FP32 & INT8 Models
+// ============================================================================
+
+struct LayerFp32 {
+    rms_attn: Vec<f32>,
+    wq: Matrix,
+    wk: Matrix,
+    wv: Matrix,
+    wo: Matrix,
+    rms_ffn: Vec<f32>,
+    w_gate: Matrix,
+    w_up: Matrix,
+    w_down: Matrix,
+    ple_emb: Matrix,
+    ple_gate: Matrix,
+    ple_norm: Vec<f32>,
+    ple_proj: Matrix,
+}
+
+struct ModelFp32 {
+    cfg: ModelConfig,
+    tok_emb: Matrix,
+    layers: Vec<LayerFp32>,
+    rms_final: Vec<f32>,
+}
+
+impl ModelFp32 {
+    fn load(path: &str) -> std::io::Result<Self> {
+        let mut r = BufReader::new(File::open(path)?);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != MAGIC_FP32 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Expected SPLE_F32 checkpoint",
+            ));
+        }
+        let cfg = ModelConfig::read_binary(&mut r)?;
+        let tok_emb = Matrix::read_binary(&mut r)?;
+        let mut layers = Vec::with_capacity(cfg.n_layers);
+        for _ in 0..cfg.n_layers {
+            layers.push(LayerFp32 {
+                rms_attn: read_f32_vec(&mut r)?,
+                wq: Matrix::read_binary(&mut r)?,
+                wk: Matrix::read_binary(&mut r)?,
+                wv: Matrix::read_binary(&mut r)?,
+                wo: Matrix::read_binary(&mut r)?,
+                rms_ffn: read_f32_vec(&mut r)?,
+                w_gate: Matrix::read_binary(&mut r)?,
+                w_up: Matrix::read_binary(&mut r)?,
+                w_down: Matrix::read_binary(&mut r)?,
+                ple_emb: Matrix::read_binary(&mut r)?,
+                ple_gate: Matrix::read_binary(&mut r)?,
+                ple_norm: read_f32_vec(&mut r)?,
+                ple_proj: Matrix::read_binary(&mut r)?,
+            });
+        }
+        let rms_final = read_f32_vec(&mut r)?;
+        Ok(Self {
+            cfg,
+            tok_emb,
+            layers,
+            rms_final,
+        })
+    }
+
+    fn quantize_i8(&self) -> ModelInt8 {
+        let layers = self
+            .layers
+            .iter()
+            .map(|l| LayerInt8 {
+                rms_attn: l.rms_attn.clone(),
+                wq: l.wq.quantize_i8(),
+                wk: l.wk.quantize_i8(),
+                wv: l.wv.quantize_i8(),
+                wo: l.wo.quantize_i8(),
+                rms_ffn: l.rms_ffn.clone(),
+                w_gate: l.w_gate.quantize_i8(),
+                w_up: l.w_up.quantize_i8(),
+                w_down: l.w_down.quantize_i8(),
+                ple_emb: l.ple_emb.quantize_i8(),
+                ple_gate: l.ple_gate.quantize_i8(),
+                ple_norm: l.ple_norm.clone(),
+                ple_proj: l.ple_proj.quantize_i8(),
+            })
+            .collect();
+        ModelInt8 {
+            cfg: self.cfg.clone(),
+            tok_emb: self.tok_emb.quantize_i8(),
+            layers,
+            rms_final: self.rms_final.clone(),
+        }
+    }
+
+    fn forward_step(&self, token: usize, pos: usize, cache: &mut KvCache, logits: &mut [f32]) {
+        let cfg = &self.cfg;
+        let d = cfg.d_model;
+        let q_dim = cfg.q_dim();
+        let kv_dim = cfg.kv_dim();
+        let hd = cfg.head_dim();
+        let kv_rep = cfg.kv_repeat();
+        let scale = 1.0 / (hd as f32).sqrt();
+
+        let mut x = self.tok_emb.row(token).to_vec();
+        let mut x_norm = vec![0.0; d];
+        let mut q = vec![0.0; q_dim];
+        let mut k = vec![0.0; kv_dim];
+        let mut v = vec![0.0; kv_dim];
+        let mut attn_out = vec![0.0; q_dim];
+        let mut proj = vec![0.0; d];
+        let mut gate = vec![0.0; cfg.d_ff];
+        let mut up = vec![0.0; cfg.d_ff];
+        let mut ffn_out = vec![0.0; d];
+        let mut ple_g = vec![0.0; cfg.d_ple];
+        let mut ple_mix = vec![0.0; cfg.d_ple];
+        let mut ple_n = vec![0.0; cfg.d_ple];
+        let mut ple_d = vec![0.0; d];
+        let mut scores = vec![0.0; pos + 1];
+
+        for (li, l) in self.layers.iter().enumerate() {
+            rmsnorm(&x, &l.rms_attn, cfg.rms_eps, &mut x_norm);
+            l.wq.matvec(&x_norm, &mut q);
+            l.wk.matvec(&x_norm, &mut k);
+            l.wv.matvec(&x_norm, &mut v);
+            apply_rope(&mut q, cfg.n_q_heads, hd, pos, cfg.rope_theta);
+            apply_rope(&mut k, cfg.n_kv_heads, hd, pos, cfg.rope_theta);
+            cache.store(li, pos, &k, &v);
+
+            attn_out.fill(0.0);
+            for h in 0..cfg.n_q_heads {
+                let kvh = h / kv_rep;
+                let qh = &q[h * hd..(h + 1) * hd];
+                for t in 0..=pos {
+                    let kh = cache.k_slice(li, t, kvh, hd);
+                    let mut dot = 0.0f32;
+                    for i in 0..hd {
+                        dot += qh[i] * kh[i];
+                    }
+                    scores[t] = dot * scale;
+                }
+                softmax_inplace(&mut scores[..=pos]);
+                let oh = &mut attn_out[h * hd..(h + 1) * hd];
+                for t in 0..=pos {
+                    let vh = cache.v_slice(li, t, kvh, hd);
+                    let w = scores[t];
+                    for i in 0..hd {
+                        oh[i] += w * vh[i];
+                    }
+                }
+            }
+            l.wo.matvec(&attn_out, &mut proj);
+            for i in 0..d {
+                x[i] += proj[i];
+            }
+
+            rmsnorm(&x, &l.rms_ffn, cfg.rms_eps, &mut x_norm);
+            l.w_gate.matvec(&x_norm, &mut gate);
+            l.w_up.matvec(&x_norm, &mut up);
+            for i in 0..cfg.d_ff {
+                gate[i] = silu(gate[i]) * up[i];
+            }
+            l.w_down.matvec(&gate, &mut ffn_out);
+            for i in 0..d {
+                x[i] += ffn_out[i];
+            }
+
+            l.ple_gate.matvec(&x, &mut ple_g);
+            let ptok = l.ple_emb.row(token);
+            for i in 0..cfg.d_ple {
+                ple_mix[i] = silu(ple_g[i]) * ptok[i];
+            }
+            rmsnorm(&ple_mix, &l.ple_norm, cfg.rms_eps, &mut ple_n);
+            l.ple_proj.matvec(&ple_n, &mut ple_d);
+            for i in 0..d {
+                x[i] += ple_d[i];
+            }
+        }
+        rmsnorm(&x, &self.rms_final, cfg.rms_eps, &mut x_norm);
+        self.tok_emb.matvec(&x_norm, logits);
+    }
+}
+
+struct LayerInt8 {
+    rms_attn: Vec<f32>,
+    wq: QuantMatrix,
+    wk: QuantMatrix,
+    wv: QuantMatrix,
+    wo: QuantMatrix,
+    rms_ffn: Vec<f32>,
+    w_gate: QuantMatrix,
+    w_up: QuantMatrix,
+    w_down: QuantMatrix,
+    ple_emb: QuantMatrix,
+    ple_gate: QuantMatrix,
+    ple_norm: Vec<f32>,
+    ple_proj: QuantMatrix,
+}
+
+struct ModelInt8 {
+    cfg: ModelConfig,
+    tok_emb: QuantMatrix,
+    layers: Vec<LayerInt8>,
+    rms_final: Vec<f32>,
+}
+
+impl ModelInt8 {
+    fn save(&self, path: &str) -> std::io::Result<()> {
+        let mut w = BufWriter::new(File::create(path)?);
+        w.write_all(MAGIC_INT8)?;
+        self.cfg.write_binary(&mut w)?;
+        self.tok_emb.write_binary(&mut w)?;
+        for l in &self.layers {
+            write_f32_slice(&mut w, &l.rms_attn)?;
+            l.wq.write_binary(&mut w)?;
+            l.wk.write_binary(&mut w)?;
+            l.wv.write_binary(&mut w)?;
+            l.wo.write_binary(&mut w)?;
+            write_f32_slice(&mut w, &l.rms_ffn)?;
+            l.w_gate.write_binary(&mut w)?;
+            l.w_up.write_binary(&mut w)?;
+            l.w_down.write_binary(&mut w)?;
+            l.ple_emb.write_binary(&mut w)?;
+            l.ple_gate.write_binary(&mut w)?;
+            write_f32_slice(&mut w, &l.ple_norm)?;
+            l.ple_proj.write_binary(&mut w)?;
+        }
+        write_f32_slice(&mut w, &self.rms_final)?;
+        w.flush()
+    }
+
+    fn load(path: &str) -> std::io::Result<Self> {
+        let mut r = BufReader::new(File::open(path)?);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != MAGIC_INT8 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Expected SPLE_I8_ checkpoint",
+            ));
+        }
+        let cfg = ModelConfig::read_binary(&mut r)?;
+        let tok_emb = QuantMatrix::read_binary(&mut r)?;
+        let mut layers = Vec::with_capacity(cfg.n_layers);
+        for _ in 0..cfg.n_layers {
+            layers.push(LayerInt8 {
+                rms_attn: read_f32_vec(&mut r)?,
+                wq: QuantMatrix::read_binary(&mut r)?,
+                wk: QuantMatrix::read_binary(&mut r)?,
+                wv: QuantMatrix::read_binary(&mut r)?,
+                wo: QuantMatrix::read_binary(&mut r)?,
+                rms_ffn: read_f32_vec(&mut r)?,
+                w_gate: QuantMatrix::read_binary(&mut r)?,
+                w_up: QuantMatrix::read_binary(&mut r)?,
+                w_down: QuantMatrix::read_binary(&mut r)?,
+                ple_emb: QuantMatrix::read_binary(&mut r)?,
+                ple_gate: QuantMatrix::read_binary(&mut r)?,
+                ple_norm: read_f32_vec(&mut r)?,
+                ple_proj: QuantMatrix::read_binary(&mut r)?,
+            });
+        }
+        let rms_final = read_f32_vec(&mut r)?;
+        Ok(Self {
+            cfg,
+            tok_emb,
+            layers,
+            rms_final,
+        })
+    }
+
+    fn forward_step(&self, token: usize, pos: usize, cache: &mut KvCache, logits: &mut [f32]) {
+        let cfg = &self.cfg;
+        let d = cfg.d_model;
+        let q_dim = cfg.q_dim();
+        let kv_dim = cfg.kv_dim();
+        let hd = cfg.head_dim();
+        let kv_rep = cfg.kv_repeat();
+        let scale = 1.0 / (hd as f32).sqrt();
+
+        let mut x = vec![0.0; d];
+        self.tok_emb.copy_row_dequant(token, &mut x);
+        let mut x_norm = vec![0.0; d];
+        let mut q = vec![0.0; q_dim];
+        let mut k = vec![0.0; kv_dim];
+        let mut v = vec![0.0; kv_dim];
+        let mut attn_out = vec![0.0; q_dim];
+        let mut proj = vec![0.0; d];
+        let mut gate = vec![0.0; cfg.d_ff];
+        let mut up = vec![0.0; cfg.d_ff];
+        let mut ffn_out = vec![0.0; d];
+        let mut ptok = vec![0.0; cfg.d_ple];
+        let mut ple_g = vec![0.0; cfg.d_ple];
+        let mut ple_mix = vec![0.0; cfg.d_ple];
+        let mut ple_n = vec![0.0; cfg.d_ple];
+        let mut ple_d = vec![0.0; d];
+        let mut scores = vec![0.0; pos + 1];
+
+        for (li, l) in self.layers.iter().enumerate() {
+            rmsnorm(&x, &l.rms_attn, cfg.rms_eps, &mut x_norm);
+            l.wq.matvec(&x_norm, &mut q);
+            l.wk.matvec(&x_norm, &mut k);
+            l.wv.matvec(&x_norm, &mut v);
+            apply_rope(&mut q, cfg.n_q_heads, hd, pos, cfg.rope_theta);
+            apply_rope(&mut k, cfg.n_kv_heads, hd, pos, cfg.rope_theta);
+            cache.store(li, pos, &k, &v);
+
+            attn_out.fill(0.0);
+            for h in 0..cfg.n_q_heads {
+                let kvh = h / kv_rep;
+                let qh = &q[h * hd..(h + 1) * hd];
+                for t in 0..=pos {
+                    let kh = cache.k_slice(li, t, kvh, hd);
+                    let mut dot = 0.0f32;
+                    for i in 0..hd {
+                        dot += qh[i] * kh[i];
+                    }
+                    scores[t] = dot * scale;
+                }
+                softmax_inplace(&mut scores[..=pos]);
+                let oh = &mut attn_out[h * hd..(h + 1) * hd];
+                for t in 0..=pos {
+                    let vh = cache.v_slice(li, t, kvh, hd);
+                    let w = scores[t];
+                    for i in 0..hd {
+                        oh[i] += w * vh[i];
+                    }
+                }
+            }
+            l.wo.matvec(&attn_out, &mut proj);
+            for i in 0..d {
+                x[i] += proj[i];
+            }
+
+            rmsnorm(&x, &l.rms_ffn, cfg.rms_eps, &mut x_norm);
+            l.w_gate.matvec(&x_norm, &mut gate);
+            l.w_up.matvec(&x_norm, &mut up);
+            for i in 0..cfg.d_ff {
+                gate[i] = silu(gate[i]) * up[i];
+            }
+            l.w_down.matvec(&gate, &mut ffn_out);
+            for i in 0..d {
+                x[i] += ffn_out[i];
+            }
+
+            l.ple_gate.matvec(&x, &mut ple_g);
+            l.ple_emb.copy_row_dequant(token, &mut ptok);
+            for i in 0..cfg.d_ple {
+                ple_mix[i] = silu(ple_g[i]) * ptok[i];
+            }
+            rmsnorm(&ple_mix, &l.ple_norm, cfg.rms_eps, &mut ple_n);
+            l.ple_proj.matvec(&ple_n, &mut ple_d);
+            for i in 0..d {
+                x[i] += ple_d[i];
+            }
+        }
+        rmsnorm(&x, &self.rms_final, cfg.rms_eps, &mut x_norm);
+        self.tok_emb.matvec(&x_norm, logits);
+    }
+}
+
+// ============================================================================
+// Sampling
+// ============================================================================
+
+struct Sampler {
+    temp: f32,
+    top_k: usize,
+    top_p: f32,
+    rep_penalty: f32,
+    rng: Rng,
+}
+
+impl Sampler {
+    fn sample(&mut self, logits: &mut [f32], history: &[usize]) -> usize {
+        if self.rep_penalty > 1.0 {
+            let start = history.len().saturating_sub(96);
+            for &t in &history[start..] {
+                if t < logits.len() {
+                    if logits[t] > 0.0 {
+                        logits[t] /= self.rep_penalty;
+                    } else {
+                        logits[t] *= self.rep_penalty;
+                    }
+                }
+            }
+        }
+
+        if self.temp <= 1e-5 {
+            let mut best = 0usize;
+            let mut best_v = f32::NEG_INFINITY;
+            for (i, &v) in logits.iter().enumerate() {
+                if v > best_v {
+                    best_v = v;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        for v in logits.iter_mut() {
+            *v /= self.temp;
+        }
+        softmax_inplace(logits);
+
+        let mut cands: Vec<(usize, f32)> = logits.iter().enumerate().map(|(i, &p)| (i, p)).collect();
+        cands.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        if self.top_k > 0 && self.top_k < cands.len() {
+            cands.truncate(self.top_k);
+        }
+
+        let mut kept = Vec::with_capacity(cands.len());
+        let mut cum = 0.0f32;
+        for (i, p) in cands {
+            kept.push((i, p));
+            cum += p;
+            if cum >= self.top_p {
+                break;
+            }
+        }
+        let norm: f32 = kept.iter().map(|(_, p)| *p).sum();
+        let r = self.rng.next_f32() * norm;
+        let mut acc = 0.0f32;
+        for &(i, p) in &kept {
+            acc += p;
+            if acc >= r {
+                return i;
+            }
+        }
+        kept.last().map(|&(i, _)| i).unwrap_or(0)
+    }
+}
+
+fn parse_flag_usize(args: &[String], flag: &str, default: usize) -> usize {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .and_then(|w| w[1].parse().ok())
+        .unwrap_or(default)
+}
+
+fn parse_flag_f32(args: &[String], flag: &str, default: f32) -> f32 {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .and_then(|w| w[1].parse().ok())
+        .unwrap_or(default)
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        eprintln!("Usage:");
+        eprintln!("  story_ple_bpe info <ckpt.bin|q8.bin>");
+        eprintln!("  story_ple_bpe quantize <in_f32.bin> <out_q8.bin>");
+        eprintln!("  story_ple_bpe generate <ckpt.bin|q8.bin> <tokenizer.bin> \"<prompt>\" [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--rep-pen R]");
+        std::process::exit(1);
+    }
+
+    match args[1].as_str() {
+        "info" => {
+            let path = args.get(2).expect("Missing checkpoint path");
+            let mut f = File::open(path).expect("Failed to open checkpoint");
+            let mut magic = [0u8; 8];
+            f.read_exact(&mut magic).expect("Failed to read header");
+            let cfg = ModelConfig::read_binary(&mut f).expect("Failed to read config");
+            let label = if &magic == MAGIC_INT8 { "INT8" } else { "FP32" };
+            cfg.print_info(label);
+        }
+        "quantize" => {
+            if args.len() < 4 {
+                eprintln!("Usage: story_ple_bpe quantize <in_f32.bin> <out_q8.bin>");
+                std::process::exit(1);
+            }
+            let model = ModelFp32::load(&args[2]).expect("Failed to load FP32 model");
+            model.quantize_i8().save(&args[3]).expect("Failed to save INT8 model");
+            println!("Quantized {} -> {} (per-row symmetric INT8)", args[2], args[3]);
+        }
+        "generate" => {
+            if args.len() < 5 {
+                eprintln!("Usage: story_ple_bpe generate <ckpt.bin|q8.bin> <tokenizer.bin> \"<prompt>\" [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--rep-pen R]");
+                std::process::exit(1);
+            }
+            let ckpt_path = &args[2];
+            let tok_path = &args[3];
+            let prompt = &args[4];
+            let max_tokens = parse_flag_usize(&args, "--max-tokens", 200);
+            let mut sampler = Sampler {
+                temp: parse_flag_f32(&args, "--temp", 0.65),
+                top_k: parse_flag_usize(&args, "--top-k", 40),
+                top_p: parse_flag_f32(&args, "--top-p", 0.9),
+                rep_penalty: parse_flag_f32(&args, "--rep-pen", 1.12),
+                rng: Rng::new(2026),
+            };
+
+            let tok = BpeTokenizer::load(tok_path).expect("Failed to load SPLE_BPE tokenizer");
+            let mut history = tok.encode(prompt);
+            let mut out_bytes: Vec<u8> = Vec::new();
+            let mut generated = 0usize;
+
+            let mut magic = [0u8; 8];
+            File::open(ckpt_path)
+                .and_then(|mut f| f.read_exact(&mut magic))
+                .expect("Failed to read checkpoint magic");
+
+            let t0 = Instant::now();
+            if &magic == MAGIC_INT8 {
+                let model = ModelInt8::load(ckpt_path).expect("Failed to load INT8 model");
+                let mut cache = KvCache::new(&model.cfg);
+                let mut logits = vec![0.0; model.cfg.vocab_size];
+                let mut pos = 0usize;
+                for &id in &history {
+                    if pos + 1 >= model.cfg.max_seq_len {
+                        break;
+                    }
+                    model.forward_step(id, pos, &mut cache, &mut logits);
+                    pos += 1;
+                }
+                for _ in 0..max_tokens {
+                    if pos >= model.cfg.max_seq_len {
+                        break;
+                    }
+                    let next = sampler.sample(&mut logits, &history);
+                    history.push(next);
+                    out_bytes.extend_from_slice(tok.decode_token(next));
+                    generated += 1;
+                    model.forward_step(next, pos, &mut cache, &mut logits);
+                    pos += 1;
+                }
+            } else {
+                let model = ModelFp32::load(ckpt_path).expect("Failed to load FP32 model");
+                let mut cache = KvCache::new(&model.cfg);
+                let mut logits = vec![0.0; model.cfg.vocab_size];
+                let mut pos = 0usize;
+                for &id in &history {
+                    if pos + 1 >= model.cfg.max_seq_len {
+                        break;
+                    }
+                    model.forward_step(id, pos, &mut cache, &mut logits);
+                    pos += 1;
+                }
+                for _ in 0..max_tokens {
+                    if pos >= model.cfg.max_seq_len {
+                        break;
+                    }
+                    let next = sampler.sample(&mut logits, &history);
+                    history.push(next);
+                    out_bytes.extend_from_slice(tok.decode_token(next));
+                    generated += 1;
+                    model.forward_step(next, pos, &mut cache, &mut logits);
+                    pos += 1;
+                }
+            }
+
+            let elapsed = t0.elapsed().as_secs_f32().max(1e-6);
+            println!("{}{}", prompt, String::from_utf8_lossy(&out_bytes));
+            eprintln!(
+                "\n[generated {} BPE tokens (~{} bytes) in {:.2}s ({:.1} tok/s)]",
+                generated,
+                out_bytes.len(),
+                elapsed,
+                generated as f32 / elapsed
+            );
+        }
+        other => {
+            eprintln!("Unknown command '{}'", other);
+            std::process::exit(1);
+        }
+    }
+}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle inner halo ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24A30,30 0,1 1,53.99 24Z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#44F0A150" />
+    <!-- Bold stylized fountain nib / story flame inside 66dp safe zone -->
+    <path
+        android:fillColor="#F0A150"
+        android:pathData="M54,28L71,56L62,74L46,74L37,56Z" />
+    <!-- Inner nib slit & inkwell eye cut in background tone -->
+    <path
+        android:fillColor="#1B1511"
+        android:pathData="M52.8,33h2.4v18h-2.4z" />
+    <path
+        android:fillColor="#1B1511"
+        android:pathData="M54,50a4.2,4.2 0,1 0,0.01 0z" />
+    <!-- Crisp base collar bar representing silicon/engine base -->
+    <path
+        android:fillColor="#F7D5AE"
+        android:pathData="M43,76.5h22a2,2 0,0 1,0 4h-22a2,2 0,0 1,0 -4z" />
+</vector>

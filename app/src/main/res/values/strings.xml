@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">StoryPLE</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_models">Models</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_sampling_settings">Sampling settings</string>
+    <string name="cd_copy_story">Copy story text</string>
+    <string name="cd_share_story">Share story text</string>
+    <string name="cd_clear_story">Clear story text</string>
+    <string name="cd_delete_file">Delete saved file</string>
+    <string name="cd_random_seed">Randomize seed</string>
+    <string name="cd_quantize_model">Quantize FP32 model to INT8</string>
+    <string name="cd_theme_toggle">Toggle color theme</string>
+    <string name="cd_engine_status">Engine status</string>
+    <string name="cd_prompt_icon">Story prompt</string>
+    <string name="cd_language_selector">Select story language</string>
+    <string name="cd_show_original">Toggle original English text</string>
+    <string name="cd_download_model">Download LFM2 offline model</string>
+    <string name="cd_cancel_download">Cancel model download</string>
+    <string name="cd_retry_download">Retry model download</string>
+    <string name="cd_import_gguf">Import local GGUF model</string>
+    <string name="cd_download_language_pack">Download offline language pack</string>
+    <string name="cd_delete_language_pack">Delete offline language pack</string>
+</resources>
