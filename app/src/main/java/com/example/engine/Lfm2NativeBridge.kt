@@ -18,11 +18,11 @@ object Lfm2Constants {
     const val EXPECTED_MODEL_BYTES = 730_893_248L
 
     const val STORY_SYSTEM_PROMPT =
-        "You are a creative fiction writer. Write a vivid, engaging, complete story based on the user's prompt. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
+        "You are a creative fiction writer. Write vivid, engaging, complete story prose. Track every character's name, role, traits, location, and possessions accurately. Repeat character names instead of ambiguous pronouns (he/she/they/it) whenever two or more characters or objects share a scene. Keep physical cause and effect clear and never repeat sentences or phrases. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
 
-    const val DEFAULT_TEMPERATURE = 0.7f
-    const val DEFAULT_MIN_P = 0.15f
-    const val DEFAULT_REPEAT_PENALTY = 1.05f
+    const val DEFAULT_TEMPERATURE = 0.62f
+    const val DEFAULT_MIN_P = 0.12f
+    const val DEFAULT_REPEAT_PENALTY = 1.14f
     const val DEFAULT_CTX_SIZE = 1024
     const val EXTENDED_CTX_SIZE = 2048
     const val DEFAULT_MAX_TOKENS = 512

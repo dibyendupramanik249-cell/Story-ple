@@ -33,8 +33,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -47,6 +49,8 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -95,10 +99,12 @@ import com.example.R
 import com.example.engine.EngineLoadState
 import com.example.engine.FormatUtils
 import com.example.engine.GenerationStage
+import com.example.engine.GgufEngineType
 import com.example.engine.GgufModelState
 import com.example.engine.Lfm2Config
 import com.example.engine.Lfm2Constants
 import com.example.engine.SamplerConfig
+import com.example.engine.StoryBible
 import com.example.engine.StoryLanguage
 import com.example.engine.StoryUiState
 import com.example.ui.theme.StoryProseStyle
@@ -116,9 +122,14 @@ fun StudioScreen(
     state: StoryUiState,
     onPromptChange: (String) -> Unit,
     onGenerate: () -> Unit,
+    onContinue: () -> Unit,
     onStop: () -> Unit,
     onClearStory: () -> Unit,
+    onToggleStoryBible: () -> Unit,
+    onUpdateStoryBible: ((StoryBible) -> StoryBible) -> Unit,
+    onClearStoryBible: () -> Unit,
     onOpenModels: () -> Unit,
+    onSelectEngine: (GgufEngineType) -> Unit,
     onOpenSampler: () -> Unit,
     onDismissSampler: () -> Unit,
     onUpdateTemperature: (Float) -> Unit,
@@ -140,10 +151,10 @@ fun StudioScreen(
     }
 
     val hasStory = state.fullStoryText.isNotEmpty()
-    val useLfm2 = state.isGgufReady && state.lfm2NativeAvailable
+    val useGguf = state.resolvedGgufEngine != null
     val readyToRun = state.isAnyEngineReady
-    val activeTemperature = if (useLfm2) state.lfm2Config.temperature else state.sampler.temperature
-    val activeMaxTokens = if (useLfm2) state.lfm2Config.maxTokens else state.sampler.maxTokens
+    val activeTemperature = if (useGguf) state.lfm2Config.temperature else state.sampler.temperature
+    val activeMaxTokens = if (useGguf) state.lfm2Config.maxTokens else state.sampler.maxTokens
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -159,6 +170,16 @@ fun StudioScreen(
             ActiveEngineStrip(
                 state = state,
                 onClick = onOpenModels,
+                onSelectEngine = onSelectEngine,
+            )
+
+            StoryBibleCard(
+                bible = state.storyBible,
+                expanded = state.showStoryBible,
+                enabled = !state.isGenerating,
+                onToggle = onToggleStoryBible,
+                onUpdate = onUpdateStoryBible,
+                onClear = onClearStoryBible,
             )
 
             // Main Story Reading Canvas
@@ -395,7 +416,7 @@ fun StudioScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (useLfm2) {
+                                text = if (useGguf) {
                                     "ctx ${state.lfm2Config.ctxSize} · $activeMaxTokens tok"
                                 } else {
                                     "Sampling · $activeMaxTokens tok"
@@ -427,21 +448,38 @@ fun StudioScreen(
                                 Text("Stop")
                             }
                         } else {
+                            if (state.canContinueStory) {
+                                FilledTonalButton(
+                                    onClick = onContinue,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("continue_story_button"),
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = stringResource(R.string.cd_continue_story),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Next Beat", maxLines = 1)
+                                }
+                            }
                             Button(
                                 onClick = onGenerate,
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("generate_button"),
                                 enabled = state.prompt.isNotBlank() && readyToRun,
-                                contentPadding = PaddingValues(horizontal = 22.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Generate")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Generate", maxLines = 1)
                             }
                         }
                     }
@@ -457,7 +495,7 @@ fun StudioScreen(
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
-            if (useLfm2) {
+            if (useGguf) {
                 Lfm2SamplerSheetContent(
                     config = state.lfm2Config,
                     onUpdate = onUpdateLfm2Config,
@@ -470,6 +508,128 @@ fun StudioScreen(
                     onUpdate = onUpdateSampler,
                     onRandomizeSeed = onRandomizeSeed,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryBibleCard(
+    bible: StoryBible,
+    expanded: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onUpdate: ((StoryBible) -> StoryBible) -> Unit,
+    onClear: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (bible.hasContent) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("story_bible_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Book,
+                    contentDescription = stringResource(R.string.cd_story_bible),
+                    tint = if (bible.hasContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = if (bible.hasContent) "Story Bible · ${bible.filledCount} pinned" else "Story Bible (optional memory)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Pinned notes keep character names, pronouns, locations, and objects consistent across scenes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = bible.characters,
+                        onValueChange = { txt -> onUpdate { it.copy(characters = txt) } },
+                        label = { Text("Characters & pronouns") },
+                        placeholder = { Text("Maya (lantern maker, she/her); Leo (brother, he/him)") },
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bible_characters_input"),
+                    )
+                    OutlinedTextField(
+                        value = bible.setting,
+                        onValueChange = { txt -> onUpdate { it.copy(setting = txt) } },
+                        label = { Text("Setting & location") },
+                        placeholder = { Text("Clocktower harbor, midnight, heavy rain") },
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bible_setting_input"),
+                    )
+                    OutlinedTextField(
+                        value = bible.keyFacts,
+                        onValueChange = { txt -> onUpdate { it.copy(keyFacts = txt) } },
+                        label = { Text("Key objects & facts") },
+                        placeholder = { Text("Silver map in Maya's coat; brass key missing") },
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bible_facts_input"),
+                    )
+                    if (bible.hasContent) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = onClear,
+                                enabled = enabled,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_story_bible_button"),
+                            ) {
+                                Text("Clear notes")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -634,12 +794,19 @@ private fun StoryLanguageRow(
 private fun ActiveEngineStrip(
     state: StoryUiState,
     onClick: () -> Unit,
+    onSelectEngine: (GgufEngineType) -> Unit,
 ) {
-    val ggufReady = state.ggufState as? GgufModelState.Ready
-    val useLfm2 = ggufReady != null && state.lfm2NativeAvailable
+    val activeEngine = state.resolvedGgufEngine
+    val ggufReady = when (activeEngine) {
+        GgufEngineType.BITNET -> state.bitnetState as? GgufModelState.Ready
+        GgufEngineType.LFM2 -> state.ggufState as? GgufModelState.Ready
+        null -> null
+    }
+    val useGguf = activeEngine != null && ggufReady != null
+    val bothReady = state.isLfm2ActiveReady && state.isBitnetActiveReady
     val model = state.activeModel
     val tok = state.activeTokenizer
-    val hasIssue = !useLfm2 && (model == null || tok == null || state.hasVocabMismatch || !state.nativeAvailable)
+    val hasIssue = !useGguf && (model == null || tok == null || state.hasVocabMismatch || !state.nativeAvailable)
 
     Surface(
         modifier = Modifier
@@ -659,95 +826,124 @@ private fun ActiveEngineStrip(
             else MaterialTheme.colorScheme.outlineVariant,
         ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                imageVector = when {
-                    hasIssue -> Icons.Rounded.WarningAmber
-                    useLfm2 -> Icons.Rounded.OfflinePin
-                    else -> Icons.Outlined.Memory
-                },
-                contentDescription = stringResource(R.string.cd_engine_status),
-                tint = if (hasIssue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                when {
-                    useLfm2 && ggufReady != null -> {
-                        Text(
-                            text = ggufReady.fileName.removeSuffix(".gguf"),
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "llama.cpp · ${FormatUtils.formatBytes(ggufReady.sizeBytes)} · ctx ${state.lfm2Config.ctxSize}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    model != null && tok != null -> {
-                        Text(
-                            text = model.displayName,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (state.hasVocabMismatch) {
-                                "Vocab mismatch: model ${model.metadata.vocabSize} vs tok ${tok.metadata.vocabSize}"
-                            } else {
-                                "${model.metadata.format} · ${FormatUtils.formatParams(model.metadata.totalParams)} · ${tok.metadata.format} ${tok.metadata.vocabSize} · ctx ${model.metadata.maxSeqLen}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.hasVocabMismatch) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    else -> {
-                        Text(
-                            text = "Offline model required",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Text(
-                            text = "Tap to download or import LFM2-1.2B-Q4_K_M.gguf",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = when {
+                        hasIssue -> Icons.Rounded.WarningAmber
+                        useGguf -> Icons.Rounded.OfflinePin
+                        else -> Icons.Outlined.Memory
+                    },
+                    contentDescription = stringResource(R.string.cd_engine_status),
+                    tint = if (hasIssue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    when {
+                        useGguf && ggufReady != null -> {
+                            Text(
+                                text = ggufReady.fileName.removeSuffix(".gguf"),
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${activeEngine.runtimeName} · ${FormatUtils.formatBytes(ggufReady.sizeBytes)} · ctx ${state.lfm2Config.ctxSize}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        model != null && tok != null -> {
+                            Text(
+                                text = model.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (state.hasVocabMismatch) {
+                                    "Vocab mismatch: model ${model.metadata.vocabSize} vs tok ${tok.metadata.vocabSize}"
+                                } else {
+                                    "${model.metadata.format} · ${FormatUtils.formatParams(model.metadata.totalParams)} · ${tok.metadata.format} ${tok.metadata.vocabSize} · ctx ${model.metadata.maxSeqLen}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.hasVocabMismatch) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "Offline model required",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "Tap to download or import LFM2 or BitNet GGUF",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-            }
-            if (useLfm2) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        text = "Offline Model Ready",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        maxLines = 1,
+                if (useGguf) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = activeEngine.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            maxLines = 1,
+                        )
+                    }
+                } else if (model != null && !state.hasVocabMismatch) {
+                    FormatPill(
+                        text = model.metadata.format,
+                        isInt8 = model.metadata.isInt8,
                     )
                 }
-            } else if (model != null && !state.hasVocabMismatch) {
-                FormatPill(
-                    text = model.metadata.format,
-                    isInt8 = model.metadata.isInt8,
-                )
+            }
+
+            if (bothReady) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GgufEngineType.entries.forEach { engine ->
+                        FilterChip(
+                            selected = activeEngine == engine,
+                            onClick = { onSelectEngine(engine) },
+                            enabled = !state.isGenerating,
+                            label = {
+                                Text(
+                                    text = "${engine.label} (${engine.runtimeName})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("engine_chip_${engine.prefValue}"),
+                        )
+                    }
+                }
             }
         }
     }
@@ -797,7 +993,7 @@ private fun EmptyStoryCanvas(
                     "Pick a starter below or write a prompt, then tap Generate to create a complete story offline."
                 }
             } else {
-                "Download LFM2-1.2B-Q4_K_M.gguf (731 MB) or import a local .gguf file in Models. No weights are bundled in the APK."
+                "Download LFM2-1.2B (731 MB) or BitNet b1.58-2B (1.19 GB), or import a local .gguf file in Models. No weights are bundled in the APK."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

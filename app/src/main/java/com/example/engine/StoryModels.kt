@@ -82,6 +82,16 @@ enum class AppTab {
     SETTINGS,
 }
 
+enum class GgufEngineType(val prefValue: String, val label: String, val runtimeName: String) {
+    LFM2("lfm2", "LFM2", "llama.cpp"),
+    BITNET("bitnet", "BitNet", "bitnet.cpp");
+
+    companion object {
+        fun fromPref(value: String?): GgufEngineType =
+            entries.firstOrNull { it.prefValue.equals(value, ignoreCase = true) } ?: LFM2
+    }
+}
+
 enum class GenerationStage(val label: String) {
     IDLE(""),
     LOADING_MODEL("Loading model…"),
@@ -114,10 +124,15 @@ data class StoryUiState(
     val nativeError: String? = null,
     val lfm2NativeAvailable: Boolean = true,
     val lfm2NativeError: String? = null,
+    val bitnetNativeAvailable: Boolean = true,
+    val bitnetNativeError: String? = null,
     val deviceAbi: String = "",
-    // Primary offline LFM2 GGUF model
+    // Primary offline GGUF models (excluded from APK)
+    val activeGgufEngine: GgufEngineType = GgufEngineType.LFM2,
     val ggufState: GgufModelState = GgufModelState.NotInstalled(),
     val isImportingGguf: Boolean = false,
+    val bitnetState: GgufModelState = GgufModelState.NotInstalled(),
+    val isImportingBitnet: Boolean = false,
     val lfm2Config: Lfm2Config = Lfm2Config(),
     // Offline ML Kit pivot translation
     val selectedLanguage: StoryLanguage = StoryLanguage.ENGLISH,
@@ -135,6 +150,8 @@ data class StoryUiState(
     val quantizingModelId: String? = null,
     // Story composer & reader state
     val prompt: String = "",
+    val storyBible: StoryBible = StoryBible(),
+    val showStoryBible: Boolean = false,
     val generatedContinuation: String = "",
     val generatedEnglishStory: String = "",
     val generatedTranslatedStory: String = "",
@@ -142,6 +159,7 @@ data class StoryUiState(
     val showOriginalEnglish: Boolean = false,
     val generationStage: GenerationStage = GenerationStage.IDLE,
     val isGenerating: Boolean = false,
+    val loopGuardTriggered: Boolean = false,
     val stats: GenerationStats = GenerationStats(),
     val sampler: SamplerConfig = SamplerConfig(),
     val modelTemperatures: Map<String, Float> = emptyMap(),
@@ -158,11 +176,34 @@ data class StoryUiState(
     val isGgufReady: Boolean
         get() = ggufState is GgufModelState.Ready
 
+    val isBitnetReady: Boolean
+        get() = bitnetState is GgufModelState.Ready
+
+    val isLfm2ActiveReady: Boolean
+        get() = isGgufReady && lfm2NativeAvailable
+
+    val isBitnetActiveReady: Boolean
+        get() = isBitnetReady && bitnetNativeAvailable
+
+    val resolvedGgufEngine: GgufEngineType?
+        get() = when (activeGgufEngine) {
+            GgufEngineType.BITNET -> when {
+                isBitnetActiveReady -> GgufEngineType.BITNET
+                isLfm2ActiveReady -> GgufEngineType.LFM2
+                else -> null
+            }
+            GgufEngineType.LFM2 -> when {
+                isLfm2ActiveReady -> GgufEngineType.LFM2
+                isBitnetActiveReady -> GgufEngineType.BITNET
+                else -> null
+            }
+        }
+
     val isLegacyReady: Boolean
         get() = activeModel != null && activeTokenizer != null && !hasVocabMismatch && nativeAvailable
 
     val isAnyEngineReady: Boolean
-        get() = (isGgufReady && lfm2NativeAvailable) || isLegacyReady
+        get() = resolvedGgufEngine != null || isLegacyReady
 
     val isSelectedLanguageReady: Boolean
         get() = !selectedLanguage.requiresTranslation ||
@@ -172,6 +213,10 @@ data class StoryUiState(
         get() = generatedLanguage.requiresTranslation &&
             generatedEnglishStory.isNotEmpty() &&
             generatedTranslatedStory.isNotEmpty()
+
+    val canContinueStory: Boolean
+        get() = !isGenerating && isAnyEngineReady &&
+            (generatedEnglishStory.isNotBlank() || generatedContinuation.isNotBlank())
 
     fun temperatureFor(modelId: String?): Float =
         if (modelId != null) modelTemperatures[modelId] ?: sampler.temperature else sampler.temperature
@@ -186,7 +231,9 @@ data class StoryUiState(
     val totalStorageBytes: Long
         get() {
             val ggufBytes = (ggufState as? GgufModelState.Ready)?.sizeBytes ?: 0L
+            val bitnetBytes = (bitnetState as? GgufModelState.Ready)?.sizeBytes ?: 0L
             return ggufBytes +
+                bitnetBytes +
                 models.sumOf { it.metadata.fileSizeBytes } +
                 tokenizers.sumOf { it.metadata.fileSizeBytes }
         }

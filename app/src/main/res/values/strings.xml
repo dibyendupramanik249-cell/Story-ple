@@ -21,4 +21,9 @@
     <string name="cd_import_gguf">Import local GGUF model</string>
     <string name="cd_download_language_pack">Download offline language pack</string>
     <string name="cd_delete_language_pack">Delete offline language pack</string>
+    <string name="cd_story_bible">Toggle Story Bible</string>
+    <string name="cd_continue_story">Continue story with next scene</string>
+    <string name="cd_download_bitnet">Download BitNet 1.58-bit offline model</string>
+    <string name="cd_import_bitnet">Import local BitNet GGUF model</string>
+    <string name="cd_select_engine">Select active offline engine</string>
 </resources>

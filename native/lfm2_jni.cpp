@@ -468,12 +468,19 @@ Java_com_example_engine_Lfm2NativeBridge_nativeGenerate(
         n_cur += chunk_n;
     }
 
-    // Configure LFM2 sampler chain: penalties -> min_p -> temp -> dist (or greedy)
+    // Configure LFM2 anti-loop sampler chain: penalties (256-token window + freq/present) -> DRY -> min_p -> temp -> dist (or greedy)
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
     int32_t n_vocab = llama_vocab_n_tokens(engine->vocab);
+    int32_t penalty_window = std::min<int32_t>(256, engine->ctx_size);
     float rep_pen = std::max(1.0f, repeat_penalty_j);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, rep_pen, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, penalty_window, rep_pen, 0.08f, 0.08f));
+    static const char* kDryBreakers[] = { "\n", ":", "\"", "*" };
+    int32_t dry_window = std::min<int32_t>(512, engine->ctx_size);
+    llama_sampler_chain_add(
+        smpl,
+        llama_sampler_init_dry(engine->vocab, 0.8f, 1.75f, 2, dry_window, kDryBreakers, 4)
+    );
     float temp = std::max(0.0f, temperature_j);
     if (temp <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());

@@ -67,7 +67,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.engine.BitNetConstants
 import com.example.engine.FormatUtils
+import com.example.engine.GgufEngineType
 import com.example.engine.GgufModelState
 import com.example.engine.Lfm2Constants
 import com.example.engine.ModelArtifact
@@ -77,10 +79,15 @@ import com.example.engine.TokenizerArtifact
 @Composable
 fun ModelsScreen(
     state: StoryUiState,
+    onSelectEngine: (GgufEngineType) -> Unit,
     onDownloadGguf: () -> Unit,
     onCancelGgufDownload: () -> Unit,
     onImportGguf: (Uri) -> Unit,
     onDeleteGguf: () -> Unit,
+    onDownloadBitnet: () -> Unit,
+    onCancelBitnetDownload: () -> Unit,
+    onImportBitnet: (Uri) -> Unit,
+    onDeleteBitnet: () -> Unit,
     onImportModel: (Uri) -> Unit,
     onImportTokenizer: (Uri) -> Unit,
     onSelectModel: (String) -> Unit,
@@ -94,6 +101,10 @@ fun ModelsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) onImportGguf(uri) }
 
+    val bitnetPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) onImportBitnet(uri) }
+
     val modelPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) onImportModel(uri) }
@@ -103,6 +114,7 @@ fun ModelsScreen(
     ) { uri -> if (uri != null) onImportTokenizer(uri) }
 
     var pendingDeleteGguf by remember { mutableStateOf(false) }
+    var pendingDeleteBitnet by remember { mutableStateOf(false) }
     var pendingDeleteModel by remember { mutableStateOf<ModelArtifact?>(null) }
     var pendingDeleteTokenizer by remember { mutableStateOf<TokenizerArtifact?>(null) }
 
@@ -117,24 +129,72 @@ fun ModelsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Primary Offline LFM2-1.2B GGUF Model Section
             item {
                 SectionHeader(
-                    title = "Offline Story Model (GGUF)",
+                    title = "Offline Story Models (GGUF)",
                     meta = "Excluded from APK",
                 )
             }
 
             item {
-                Lfm2GgufCard(
+                GgufModelCard(
+                    cardTag = "lfm2_gguf_card",
+                    engineLabel = "LFM2-1.2B (llama.cpp)",
+                    defaultFileName = Lfm2Constants.MODEL_FILE_NAME,
+                    expectedBytes = Lfm2Constants.EXPECTED_MODEL_BYTES,
+                    sizeSummary = "731 MB",
+                    runtimeTag = "llama.cpp",
+                    unavailableMessage = "Native llama.cpp library requires an arm64-v8a device.",
                     ggufState = state.ggufState,
                     isImporting = state.isImportingGguf,
-                    lfm2Available = state.lfm2NativeAvailable,
+                    engineAvailable = state.lfm2NativeAvailable,
+                    isSelected = state.resolvedGgufEngine == GgufEngineType.LFM2,
                     isGenerating = state.isGenerating,
+                    downloadTag = "download_gguf_button",
+                    cancelTag = "cancel_gguf_download_button",
+                    importTag = "import_gguf_button",
+                    replaceTag = "replace_gguf_button",
+                    deleteTag = "delete_gguf_button",
+                    progressTag = "gguf_download_progress",
+                    readyBadgeTag = "offline_model_ready_badge",
+                    downloadCdRes = R.string.cd_download_model,
+                    importCdRes = R.string.cd_import_gguf,
+                    onSelect = { onSelectEngine(GgufEngineType.LFM2) },
                     onDownload = onDownloadGguf,
                     onCancelDownload = onCancelGgufDownload,
                     onImport = { ggufPicker.launch(arrayOf("application/octet-stream", "*/*")) },
                     onDelete = { pendingDeleteGguf = true },
+                )
+            }
+
+            item {
+                GgufModelCard(
+                    cardTag = "bitnet_gguf_card",
+                    engineLabel = "BitNet b1.58-2B-4T (bitnet.cpp)",
+                    defaultFileName = BitNetConstants.MODEL_FILE_NAME,
+                    expectedBytes = BitNetConstants.EXPECTED_MODEL_BYTES,
+                    sizeSummary = "1.19 GB",
+                    runtimeTag = "bitnet.cpp · I2_S",
+                    unavailableMessage = "Native bitnet.cpp library requires an arm64-v8a device.",
+                    ggufState = state.bitnetState,
+                    isImporting = state.isImportingBitnet,
+                    engineAvailable = state.bitnetNativeAvailable,
+                    isSelected = state.resolvedGgufEngine == GgufEngineType.BITNET,
+                    isGenerating = state.isGenerating,
+                    downloadTag = "download_bitnet_button",
+                    cancelTag = "cancel_bitnet_download_button",
+                    importTag = "import_bitnet_button",
+                    replaceTag = "replace_bitnet_button",
+                    deleteTag = "delete_bitnet_button",
+                    progressTag = "bitnet_download_progress",
+                    readyBadgeTag = "bitnet_model_ready_badge",
+                    downloadCdRes = R.string.cd_download_bitnet,
+                    importCdRes = R.string.cd_import_bitnet,
+                    onSelect = { onSelectEngine(GgufEngineType.BITNET) },
+                    onDownload = onDownloadBitnet,
+                    onCancelDownload = onCancelBitnetDownload,
+                    onImport = { bitnetPicker.launch(arrayOf("application/octet-stream", "*/*")) },
+                    onDelete = { pendingDeleteBitnet = true },
                 )
             }
 
@@ -312,7 +372,7 @@ fun ModelsScreen(
         val ready = state.ggufState as? GgufModelState.Ready
         AlertDialog(
             onDismissRequest = { pendingDeleteGguf = false },
-            title = { Text("Remove offline GGUF model?") },
+            title = { Text("Remove offline LFM2 model?") },
             text = {
                 Text("Delete \"${ready?.fileName ?: Lfm2Constants.MODEL_FILE_NAME}\" (${FormatUtils.formatBytes(ready?.sizeBytes ?: 0L)}) from app storage? You can download or import it again anytime.")
             },
@@ -329,6 +389,33 @@ fun ModelsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteGguf = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (pendingDeleteBitnet) {
+        val ready = state.bitnetState as? GgufModelState.Ready
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBitnet = false },
+            title = { Text("Remove offline BitNet model?") },
+            text = {
+                Text("Delete \"${ready?.fileName ?: BitNetConstants.MODEL_FILE_NAME}\" (${FormatUtils.formatBytes(ready?.sizeBytes ?: 0L)}) from app storage? You can download or import it again anytime.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteBitnet()
+                        pendingDeleteBitnet = false
+                    },
+                    modifier = Modifier.testTag("confirm_delete_bitnet_button"),
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteBitnet = false }) {
                     Text("Cancel")
                 }
             },
@@ -689,11 +776,29 @@ private fun EmptyLibraryCard(
 }
 
 @Composable
-private fun Lfm2GgufCard(
+private fun GgufModelCard(
+    cardTag: String,
+    engineLabel: String,
+    defaultFileName: String,
+    expectedBytes: Long,
+    sizeSummary: String,
+    runtimeTag: String,
+    unavailableMessage: String,
     ggufState: GgufModelState,
     isImporting: Boolean,
-    lfm2Available: Boolean,
+    engineAvailable: Boolean,
+    isSelected: Boolean,
     isGenerating: Boolean,
+    downloadTag: String,
+    cancelTag: String,
+    importTag: String,
+    replaceTag: String,
+    deleteTag: String,
+    progressTag: String,
+    readyBadgeTag: String,
+    downloadCdRes: Int,
+    importCdRes: Int,
+    onSelect: () -> Unit,
     onDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onImport: () -> Unit,
@@ -705,12 +810,24 @@ private fun Lfm2GgufCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("lfm2_gguf_card"),
+            .clip(MaterialTheme.shapes.large)
+            .let { mod ->
+                if (isReady && engineAvailable && !isSelected) {
+                    mod.clickable(enabled = !isGenerating, onClick = onSelect)
+                } else {
+                    mod
+                }
+            }
+            .testTag(cardTag),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
-            width = if (isReady) 1.5.dp else 1.dp,
-            color = if (isReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+            width = if (isReady && isSelected) 2.dp else if (isReady) 1.25.dp else 1.dp,
+            color = when {
+                isReady && isSelected -> MaterialTheme.colorScheme.primary
+                isReady -> MaterialTheme.colorScheme.secondary
+                else -> MaterialTheme.colorScheme.outlineVariant
+            },
         ),
         tonalElevation = if (isReady) 2.dp else 1.dp,
     ) {
@@ -724,14 +841,22 @@ private fun Lfm2GgufCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = if (isReady) Icons.Rounded.OfflinePin else Icons.Outlined.Memory,
-                    contentDescription = null,
-                    tint = if (isReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                    imageVector = when {
+                        isReady && isSelected -> Icons.Rounded.CheckCircle
+                        isReady -> Icons.Rounded.OfflinePin
+                        else -> Icons.Outlined.Memory
+                    },
+                    contentDescription = if (isSelected && isReady) "Active engine" else null,
+                    tint = when {
+                        isReady && isSelected -> MaterialTheme.colorScheme.primary
+                        isReady -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier.size(24.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = (ggufState as? GgufModelState.Ready)?.fileName ?: Lfm2Constants.MODEL_FILE_NAME,
+                        text = engineLabel,
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -739,7 +864,7 @@ private fun Lfm2GgufCard(
                     Text(
                         text = when (ggufState) {
                             is GgufModelState.Ready ->
-                                "Saved locally · ${FormatUtils.formatBytes(ggufState.sizeBytes)} · llama.cpp"
+                                "${ggufState.fileName} · ${FormatUtils.formatBytes(ggufState.sizeBytes)}"
                             is GgufModelState.Downloading ->
                                 "Downloading from HuggingFace…"
                             is GgufModelState.Error ->
@@ -748,7 +873,7 @@ private fun Lfm2GgufCard(
                                 if (ggufState.partialBytes > 0L) {
                                     "Paused at ${FormatUtils.formatMegabytes(ggufState.partialBytes)} · tap to resume"
                                 } else {
-                                    "~731 MB one-time download or import local .gguf"
+                                    "~$sizeSummary one-time download or import local .gguf"
                                 }
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -765,13 +890,21 @@ private fun Lfm2GgufCard(
                 if (isReady) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.testTag("offline_model_ready_badge"),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        modifier = Modifier.testTag(readyBadgeTag),
                     ) {
                         Text(
-                            text = "Offline Model Ready",
+                            text = if (isSelected) "Active · Offline Ready" else "Offline Model Ready",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             maxLines = 1,
                         )
@@ -779,13 +912,13 @@ private fun Lfm2GgufCard(
                 }
             }
 
-            if (!lfm2Available) {
+            if (!engineAvailable) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
                 ) {
                     Text(
-                        text = "Native llama.cpp library requires an arm64-v8a device.",
+                        text = unavailableMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier
@@ -804,15 +937,14 @@ private fun Lfm2GgufCard(
                                 .fillMaxWidth()
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .testTag("gguf_download_progress"),
+                                .testTag(progressTag),
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val totalBytes = ggufState.totalBytes.takeIf { it > 0L }
-                                ?: Lfm2Constants.EXPECTED_MODEL_BYTES
+                            val totalBytes = ggufState.totalBytes.takeIf { it > 0L } ?: expectedBytes
                             Text(
                                 text = "${FormatUtils.formatMegabytes(ggufState.downloadedBytes)} / ${FormatUtils.formatMegabytes(totalBytes)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -829,7 +961,7 @@ private fun Lfm2GgufCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .testTag("cancel_gguf_download_button"),
+                                .testTag(cancelTag),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -845,16 +977,28 @@ private fun Lfm2GgufCard(
                 is GgufModelState.Ready -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (!isSelected && engineAvailable) {
+                            FilledTonalButton(
+                                onClick = onSelect,
+                                enabled = !isGenerating && !isImporting,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("use_${cardTag}_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                            ) {
+                                Text("Use", maxLines = 1)
+                            }
+                        }
                         OutlinedButton(
                             onClick = onImport,
-                            enabled = !isImporting && !isGenerating && lfm2Available,
+                            enabled = !isImporting && !isGenerating && engineAvailable,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("replace_gguf_button"),
+                                .testTag(replaceTag),
                         ) {
                             if (isImporting) {
                                 CircularProgressIndicator(
@@ -864,7 +1008,7 @@ private fun Lfm2GgufCard(
                             } else {
                                 Icon(
                                     imageVector = Icons.Outlined.FolderOpen,
-                                    contentDescription = stringResource(R.string.cd_import_gguf),
+                                    contentDescription = stringResource(importCdRes),
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -874,7 +1018,7 @@ private fun Lfm2GgufCard(
                         IconButton(
                             onClick = onDelete,
                             enabled = !isGenerating && !isImporting,
-                            modifier = Modifier.testTag("delete_gguf_button"),
+                            modifier = Modifier.testTag(deleteTag),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
@@ -883,6 +1027,11 @@ private fun Lfm2GgufCard(
                             )
                         }
                     }
+                    Text(
+                        text = "$runtimeTag · 100% offline",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 is GgufModelState.NotInstalled, is GgufModelState.Error -> {
@@ -890,30 +1039,29 @@ private fun Lfm2GgufCard(
                     val partialBytes = when (ggufState) {
                         is GgufModelState.Error -> ggufState.partialBytes
                         is GgufModelState.NotInstalled -> ggufState.partialBytes
-                        else -> 0L
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onDownload,
-                            enabled = !isImporting && !isDownloading && !isGenerating && lfm2Available,
+                            enabled = !isImporting && !isDownloading && !isGenerating && engineAvailable,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .testTag("download_gguf_button"),
+                                .testTag(downloadTag),
                         ) {
                             Icon(
                                 imageVector = if (isError) Icons.Outlined.Refresh else Icons.Outlined.CloudDownload,
                                 contentDescription = stringResource(
-                                    if (isError) R.string.cd_retry_download else R.string.cd_download_model,
+                                    if (isError) R.string.cd_retry_download else downloadCdRes,
                                 ),
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = when {
-                                    isError -> "Retry Download (731 MB)"
-                                    partialBytes > 0L -> "Resume Download (731 MB)"
-                                    else -> "Download LFM2-1.2B (731 MB)"
+                                    isError -> "Retry Download ($sizeSummary)"
+                                    partialBytes > 0L -> "Resume Download ($sizeSummary)"
+                                    else -> "Download $defaultFileName ($sizeSummary)"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -922,11 +1070,11 @@ private fun Lfm2GgufCard(
 
                         FilledTonalButton(
                             onClick = onImport,
-                            enabled = !isImporting && !isDownloading && !isGenerating && lfm2Available,
+                            enabled = !isImporting && !isDownloading && !isGenerating && engineAvailable,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .testTag("import_gguf_button"),
+                                .testTag(importTag),
                         ) {
                             if (isImporting) {
                                 CircularProgressIndicator(
@@ -936,7 +1084,7 @@ private fun Lfm2GgufCard(
                             } else {
                                 Icon(
                                     imageVector = Icons.Outlined.FolderOpen,
-                                    contentDescription = stringResource(R.string.cd_import_gguf),
+                                    contentDescription = stringResource(importCdRes),
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -978,9 +1126,9 @@ private fun RuntimeStatusCard(state: StoryUiState) {
                 )
             }
             Text(
-                text = "ABI: ${state.deviceAbi} (packaged: arm64-v8a) · llama.cpp: ${if (state.lfm2NativeAvailable) "loaded" else "unavailable"} · Rust JNI: ${if (state.nativeAvailable) "loaded" else "unavailable"}",
+                text = "ABI: ${state.deviceAbi} (arm64-v8a) · llama.cpp: ${if (state.lfm2NativeAvailable) "loaded" else "unavailable"} · bitnet.cpp: ${if (state.bitnetNativeAvailable) "loaded" else "unavailable"} · Rust JNI: ${if (state.nativeAvailable) "loaded" else "unavailable"}",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (state.lfm2NativeAvailable || state.nativeAvailable) {
+                color = if (state.lfm2NativeAvailable || state.bitnetNativeAvailable || state.nativeAvailable) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
                     MaterialTheme.colorScheme.error

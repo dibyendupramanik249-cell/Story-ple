@@ -8,17 +8,22 @@ import com.example.data.DownloadCancelledException
 import com.example.data.GgufModelDownloader
 import com.example.data.StoryRepository
 import com.example.engine.AppTab
+import com.example.engine.BitNetConstants
+import com.example.engine.BitNetNativeBridge
 import com.example.engine.EngineLoadState
 import com.example.engine.FormatUtils
 import com.example.engine.GenerationCallback
 import com.example.engine.GenerationStage
 import com.example.engine.GenerationStats
+import com.example.engine.GgufEngineType
 import com.example.engine.GgufModelState
 import com.example.engine.Lfm2Config
 import com.example.engine.Lfm2Constants
 import com.example.engine.Lfm2NativeBridge
 import com.example.engine.ModelArtifact
 import com.example.engine.SamplerConfig
+import com.example.engine.StoryBible
+import com.example.engine.StoryCoherenceGuard
 import com.example.engine.StoryLanguage
 import com.example.engine.StoryNativeBridge
 import com.example.engine.StoryUiState
@@ -40,6 +45,7 @@ import kotlin.random.Random
 class StoryViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StoryRepository(application.applicationContext)
     private val ggufDownloader = GgufModelDownloader()
+    private val bitnetDownloader = GgufModelDownloader()
     private val translationManager = TranslationManager()
 
     // Single-threaded executors serialize native handle lifecycles cleanly
@@ -53,6 +59,11 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val lfm2Dispatcher = lfm2Executor.asCoroutineDispatcher()
 
+    private val bitnetExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "StoryPLE-BitNetEngine").apply { priority = Thread.NORM_PRIORITY }
+    }
+    private val bitnetDispatcher = bitnetExecutor.asCoroutineDispatcher()
+
     private var rustEngineHandle: Long = 0L
     private var loadedRustModelPath: String? = null
     private var loadedRustTokPath: String? = null
@@ -63,7 +74,13 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     private var loadedGgufCtxSize: Int = 0
     private val lfm2StopFlag: Long = Lfm2NativeBridge.createStopFlag()
 
+    private var bitnetEngineHandle: Long = 0L
+    private var loadedBitnetPath: String? = null
+    private var loadedBitnetCtxSize: Int = 0
+    private val bitnetStopFlag: Long = BitNetNativeBridge.createStopFlag()
+
     private var ggufDownloadJob: Job? = null
+    private var bitnetDownloadJob: Job? = null
     private var generationJob: Job? = null
 
     private val _uiState = MutableStateFlow(StoryUiState())
@@ -84,6 +101,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
         val savedLfm2Config = repository.loadLfm2Config()
         val savedLanguage = repository.loadSelectedLanguage()
+        val savedStoryBible = repository.loadStoryBible()
 
         val existingGguf = repository.resolveExistingGgufFile()
         val partialBytes = repository.getGgufPartFile().takeIf { it.exists() }?.length() ?: 0L
@@ -97,7 +115,22 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             GgufModelState.NotInstalled(partialBytes = partialBytes)
         }
 
-        val hasAnyReadyModel = existingGguf != null || (models.isNotEmpty() && tokenizers.isNotEmpty())
+        val existingBitnet = repository.resolveExistingBitnetFile()
+        val bitnetPartialBytes = repository.getBitnetPartFile().takeIf { it.exists() }?.length() ?: 0L
+        val initialBitnetState = if (existingBitnet != null) {
+            GgufModelState.Ready(
+                fileName = existingBitnet.name,
+                path = existingBitnet.absolutePath,
+                sizeBytes = existingBitnet.length(),
+            )
+        } else {
+            GgufModelState.NotInstalled(partialBytes = bitnetPartialBytes)
+        }
+
+        val savedActiveEngine = repository.loadActiveGgufEngine()
+        val hasAnyReadyModel = existingGguf != null ||
+            existingBitnet != null ||
+            (models.isNotEmpty() && tokenizers.isNotEmpty())
 
         _uiState.value = StoryUiState(
             isDarkTheme = repository.loadDarkTheme(),
@@ -105,10 +138,15 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             nativeError = StoryNativeBridge.loadError,
             lfm2NativeAvailable = Lfm2NativeBridge.isAvailable,
             lfm2NativeError = Lfm2NativeBridge.loadError,
+            bitnetNativeAvailable = BitNetNativeBridge.isAvailable,
+            bitnetNativeError = BitNetNativeBridge.loadError,
             deviceAbi = Lfm2NativeBridge.primaryAbi(),
+            activeGgufEngine = savedActiveEngine,
             ggufState = initialGgufState,
+            bitnetState = initialBitnetState,
             lfm2Config = savedLfm2Config,
             selectedLanguage = savedLanguage,
+            storyBible = savedStoryBible,
             models = models,
             tokenizers = tokenizers,
             activeModelId = activeModelId,
@@ -134,6 +172,22 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updatePrompt(text: String) {
         _uiState.update { it.copy(prompt = text) }
+    }
+
+    fun toggleStoryBible() {
+        _uiState.update { it.copy(showStoryBible = !it.showStoryBible) }
+    }
+
+    fun updateStoryBible(transform: (StoryBible) -> StoryBible) {
+        val updated = transform(_uiState.value.storyBible)
+        repository.saveStoryBible(updated)
+        _uiState.update { it.copy(storyBible = updated) }
+    }
+
+    fun clearStoryBible() {
+        val empty = StoryBible()
+        repository.saveStoryBible(empty)
+        _uiState.update { it.copy(storyBible = empty, statusMessage = "Story Bible cleared") }
     }
 
     fun setSamplerSheetVisible(visible: Boolean) {
@@ -234,7 +288,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateActiveTemperature(temperature: Float) {
         val normalized = FormatUtils.normalizeTemperature(temperature)
-        if (_uiState.value.isGgufReady) {
+        if (_uiState.value.resolvedGgufEngine != null) {
             updateLfm2Config { it.copy(temperature = normalized) }
         }
         updateSampler { it.copy(temperature = normalized) }
@@ -286,6 +340,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 generatedTranslatedStory = "",
                 generatedLanguage = it.selectedLanguage,
                 showOriginalEnglish = false,
+                loopGuardTriggered = false,
                 generationStage = GenerationStage.IDLE,
                 stats = GenerationStats(),
             )
@@ -398,12 +453,138 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 ggufState = GgufModelState.NotInstalled(0L),
-                statusMessage = "Removed offline GGUF model",
+                statusMessage = "Removed offline LFM2 GGUF model",
             )
         }
         viewModelScope.launch(lfm2Dispatcher) {
             releaseLfm2EngineLocked()
             withContext(Dispatchers.IO) { repository.deleteGgufModel(currentPath) }
+        }
+    }
+
+    // ---- External BitNet 1.58-bit GGUF Model Download & Import ----
+
+    fun selectActiveGgufEngine(engine: GgufEngineType) {
+        if (_uiState.value.isGenerating) return
+        repository.saveActiveGgufEngine(engine)
+        _uiState.update {
+            it.copy(
+                activeGgufEngine = engine,
+                statusMessage = "Active engine: ${engine.label} (${engine.runtimeName})",
+            )
+        }
+    }
+
+    fun startBitnetDownload() {
+        if (_uiState.value.bitnetState is GgufModelState.Downloading || _uiState.value.isImportingBitnet) return
+        val destFile = repository.getDefaultBitnetFile()
+        val startBytes = repository.getBitnetPartFile().takeIf { it.exists() }?.length() ?: 0L
+        _uiState.update {
+            it.copy(
+                bitnetState = GgufModelState.Downloading(startBytes, BitNetConstants.EXPECTED_MODEL_BYTES),
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+
+        bitnetDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                bitnetDownloader.download(
+                    url = BitNetConstants.MODEL_DOWNLOAD_URL,
+                    destinationFile = destFile,
+                    onProgress = { downloaded, total ->
+                        _uiState.update {
+                            it.copy(bitnetState = GgufModelState.Downloading(downloaded, total))
+                        }
+                    },
+                )
+            }.onSuccess { file ->
+                repository.saveBitnetModelPath(file.absolutePath)
+                repository.saveActiveGgufEngine(GgufEngineType.BITNET)
+                _uiState.update {
+                    it.copy(
+                        activeGgufEngine = GgufEngineType.BITNET,
+                        bitnetState = GgufModelState.Ready(
+                            fileName = file.name,
+                            path = file.absolutePath,
+                            sizeBytes = file.length(),
+                        ),
+                        statusMessage = "BitNet Offline Model Ready (${FormatUtils.formatBytes(file.length())})",
+                    )
+                }
+            }.onFailure { err ->
+                val partial = repository.getBitnetPartFile().takeIf { it.exists() }?.length() ?: 0L
+                if (err is DownloadCancelledException || err is CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            bitnetState = GgufModelState.NotInstalled(partialBytes = partial),
+                            statusMessage = "BitNet download cancelled",
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            bitnetState = GgufModelState.Error(
+                                message = err.message ?: "Download failed. Check your connection and retry.",
+                                partialBytes = partial,
+                            ),
+                            errorMessage = err.message ?: "BitNet download failed",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelBitnetDownload() {
+        bitnetDownloader.cancel()
+        bitnetDownloadJob?.cancel()
+    }
+
+    fun importBitnet(uri: Uri) {
+        if (_uiState.value.isImportingBitnet || _uiState.value.bitnetState is GgufModelState.Downloading) return
+        _uiState.update { it.copy(isImportingBitnet = true, errorMessage = null, statusMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { repository.importBitnetFromUri(uri) }
+            }.onSuccess { file ->
+                scheduleBitnetReset()
+                repository.saveActiveGgufEngine(GgufEngineType.BITNET)
+                _uiState.update {
+                    it.copy(
+                        isImportingBitnet = false,
+                        activeGgufEngine = GgufEngineType.BITNET,
+                        bitnetState = GgufModelState.Ready(
+                            fileName = file.name,
+                            path = file.absolutePath,
+                            sizeBytes = file.length(),
+                        ),
+                        statusMessage = "Imported ${file.name} — BitNet Offline Model Ready",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isImportingBitnet = false,
+                        errorMessage = err.message ?: "Failed to import BitNet GGUF file",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteBitnetModel() {
+        if (_uiState.value.isGenerating) return
+        val currentPath = (_uiState.value.bitnetState as? GgufModelState.Ready)?.path
+        _uiState.update {
+            it.copy(
+                bitnetState = GgufModelState.NotInstalled(0L),
+                statusMessage = "Removed offline BitNet GGUF model",
+            )
+        }
+        viewModelScope.launch(bitnetDispatcher) {
+            releaseBitnetEngineLocked()
+            withContext(Dispatchers.IO) { repository.deleteBitnetModel(currentPath) }
         }
     }
 
@@ -584,41 +765,138 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val ggufReady = state.ggufState as? GgufModelState.Ready
-        if (ggufReady != null && state.lfm2NativeAvailable) {
-            startLfm2Pipeline(rawPrompt, ggufReady, state.selectedLanguage, state.lfm2Config)
+        val resolvedEngine = state.resolvedGgufEngine
+        val readyModel = when (resolvedEngine) {
+            GgufEngineType.BITNET -> state.bitnetState as? GgufModelState.Ready
+            GgufEngineType.LFM2 -> state.ggufState as? GgufModelState.Ready
+            null -> null
+        }
+        if (resolvedEngine != null && readyModel != null) {
+            startGgufPipeline(
+                engine = resolvedEngine,
+                rawPrompt = rawPrompt,
+                ggufReady = readyModel,
+                language = state.selectedLanguage,
+                config = state.lfm2Config,
+                storyBible = state.storyBible,
+                previousEnglishStory = "",
+                isContinuation = false,
+            )
             return
         }
 
         if (state.isLegacyReady) {
-            startLegacyRustPipeline(rawPrompt, state)
+            startLegacyRustPipeline(
+                rawPrompt = rawPrompt,
+                state = state,
+                previousEnglishStory = "",
+                isContinuation = false,
+            )
             return
         }
 
         _uiState.update {
             it.copy(
                 currentTab = AppTab.MODELS,
-                errorMessage = "Download or import LFM2-1.2B-Q4_K_M.gguf in Models to write offline.",
+                errorMessage = "Download or import LFM2 or BitNet GGUF in Models to write offline.",
             )
         }
     }
 
-    private fun startLfm2Pipeline(
+    fun continueStory() {
+        val state = _uiState.value
+        if (state.isGenerating) return
+        val existingEnglish = state.generatedEnglishStory.ifBlank { state.generatedContinuation }.trim()
+        if (existingEnglish.isEmpty()) {
+            startGeneration()
+            return
+        }
+
+        val direction = state.prompt.trim()
+        val resolvedEngine = state.resolvedGgufEngine
+        val readyModel = when (resolvedEngine) {
+            GgufEngineType.BITNET -> state.bitnetState as? GgufModelState.Ready
+            GgufEngineType.LFM2 -> state.ggufState as? GgufModelState.Ready
+            null -> null
+        }
+        if (resolvedEngine != null && readyModel != null) {
+            startGgufPipeline(
+                engine = resolvedEngine,
+                rawPrompt = direction,
+                ggufReady = readyModel,
+                language = state.selectedLanguage,
+                config = state.lfm2Config,
+                storyBible = state.storyBible,
+                previousEnglishStory = existingEnglish,
+                isContinuation = true,
+            )
+            return
+        }
+
+        if (state.isLegacyReady) {
+            startLegacyRustPipeline(
+                rawPrompt = direction,
+                state = state,
+                previousEnglishStory = existingEnglish,
+                isContinuation = true,
+            )
+            return
+        }
+    }
+
+    private suspend fun translateBibleToEnglish(
+        bible: StoryBible,
+        language: StoryLanguage,
+    ): StoryBible {
+        if (!language.requiresTranslation || !bible.hasContent) return bible
+        return StoryBible(
+            characters = if (bible.characters.isNotBlank()) {
+                translationManager.translateToEnglish(bible.characters, language)
+            } else "",
+            setting = if (bible.setting.isNotBlank()) {
+                translationManager.translateToEnglish(bible.setting, language)
+            } else "",
+            keyFacts = if (bible.keyFacts.isNotBlank()) {
+                translationManager.translateToEnglish(bible.keyFacts, language)
+            } else "",
+        )
+    }
+
+    private fun stripTokensFor(engine: GgufEngineType, text: String): String =
+        if (engine == GgufEngineType.BITNET) {
+            BitNetConstants.stripControlTokens(text)
+        } else {
+            Lfm2Constants.stripControlTokens(text)
+        }
+
+    private fun startGgufPipeline(
+        engine: GgufEngineType,
         rawPrompt: String,
         ggufReady: GgufModelState.Ready,
         language: StoryLanguage,
         config: Lfm2Config,
+        storyBible: StoryBible,
+        previousEnglishStory: String,
+        isContinuation: Boolean,
     ) {
-        Lfm2NativeBridge.resetStop(lfm2StopFlag)
+        val isBitnet = engine == GgufEngineType.BITNET
+        val activeStopFlag = if (isBitnet) bitnetStopFlag else lfm2StopFlag
+        val activeDispatcher = if (isBitnet) bitnetDispatcher else lfm2Dispatcher
+        if (isBitnet) {
+            BitNetNativeBridge.resetStop(activeStopFlag)
+        } else {
+            Lfm2NativeBridge.resetStop(activeStopFlag)
+        }
         _uiState.update {
             it.copy(
                 isGenerating = true,
-                generatedContinuation = "",
-                generatedEnglishStory = "",
-                generatedTranslatedStory = "",
+                generatedContinuation = if (isContinuation) it.generatedContinuation else "",
+                generatedEnglishStory = if (isContinuation) previousEnglishStory else "",
+                generatedTranslatedStory = if (isContinuation) it.generatedTranslatedStory else "",
                 generatedLanguage = language,
                 showOriginalEnglish = false,
-                generationStage = if (language.requiresTranslation) {
+                loopGuardTriggered = false,
+                generationStage = if (language.requiresTranslation && (rawPrompt.isNotBlank() || storyBible.hasContent)) {
                     GenerationStage.TRANSLATING_PROMPT
                 } else {
                     GenerationStage.WRITING_STORY
@@ -630,14 +908,16 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         generationJob = viewModelScope.launch(Dispatchers.IO) {
-            val englishBuilder = StringBuilder()
+            val beatBuilder = StringBuilder()
             var lastUiEmitMs = 0L
+            var lastLoopCheckMs = 0L
             var lastOutputBytes = 0
             var lastElapsedMs = 0L
+            var loopStopped = false
+            var trimmedLoopBeat: String? = null
 
             runCatching {
-                // Step 1: Translate prompt -> English off main thread if non-English
-                val englishPrompt = if (language.requiresTranslation) {
+                val englishPrompt = if (language.requiresTranslation && rawPrompt.isNotBlank()) {
                     _uiState.update { it.copy(generationStage = GenerationStage.TRANSLATING_PROMPT) }
                     val translated = translationManager.translateToEnglish(rawPrompt, language)
                     refreshDownloadedLanguagePacks()
@@ -646,70 +926,158 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     rawPrompt
                 }
 
-                // Step 2: Load LFM2 GGUF model via llama.cpp on dedicated single thread
-                val totalTokens = withContext(lfm2Dispatcher) {
-                    if (lfm2EngineHandle == 0L ||
-                        loadedGgufPath != ggufReady.path ||
-                        loadedGgufCtxSize != config.ctxSize
-                    ) {
+                val englishBible = if (language.requiresTranslation && storyBible.hasContent) {
+                    _uiState.update { it.copy(generationStage = GenerationStage.TRANSLATING_PROMPT) }
+                    val translatedBible = translateBibleToEnglish(storyBible, language)
+                    refreshDownloadedLanguagePacks()
+                    translatedBible
+                } else {
+                    storyBible
+                }
+
+                val structuredPrompt = StoryCoherenceGuard.buildUserPrompt(
+                    prompt = englishPrompt,
+                    bible = englishBible,
+                    previousEnglishStory = previousEnglishStory,
+                    isContinuation = isContinuation,
+                    ctxSize = config.ctxSize,
+                )
+
+                if (isBitnet && lfm2EngineHandle != 0L) {
+                    withContext(lfm2Dispatcher) { releaseLfm2EngineLocked() }
+                } else if (!isBitnet && bitnetEngineHandle != 0L) {
+                    withContext(bitnetDispatcher) { releaseBitnetEngineLocked() }
+                }
+
+                val totalTokens = withContext(activeDispatcher) {
+                    val needsLoad = if (isBitnet) {
+                        bitnetEngineHandle == 0L ||
+                            loadedBitnetPath != ggufReady.path ||
+                            loadedBitnetCtxSize != config.ctxSize
+                    } else {
+                        lfm2EngineHandle == 0L ||
+                            loadedGgufPath != ggufReady.path ||
+                            loadedGgufCtxSize != config.ctxSize
+                    }
+                    if (needsLoad) {
                         _uiState.update {
                             it.copy(
                                 generationStage = GenerationStage.LOADING_MODEL,
                                 engineState = EngineLoadState.Loading,
                             )
                         }
-                        releaseLfm2EngineLocked()
-                        lfm2EngineHandle = Lfm2NativeBridge.loadModel(ggufReady.path, config.ctxSize)
-                        loadedGgufPath = ggufReady.path
-                        loadedGgufCtxSize = config.ctxSize
+                        if (isBitnet) {
+                            releaseBitnetEngineLocked()
+                            bitnetEngineHandle = BitNetNativeBridge.loadModel(ggufReady.path, config.ctxSize)
+                            loadedBitnetPath = ggufReady.path
+                            loadedBitnetCtxSize = config.ctxSize
+                        } else {
+                            releaseLfm2EngineLocked()
+                            lfm2EngineHandle = Lfm2NativeBridge.loadModel(ggufReady.path, config.ctxSize)
+                            loadedGgufPath = ggufReady.path
+                            loadedGgufCtxSize = config.ctxSize
+                        }
                         _uiState.update {
-                            it.copy(engineState = EngineLoadState.Ready(ggufReady.fileName, "llama.cpp"))
+                            it.copy(engineState = EngineLoadState.Ready(ggufReady.fileName, engine.runtimeName))
                         }
                     }
 
                     _uiState.update { it.copy(generationStage = GenerationStage.WRITING_STORY) }
 
-                    Lfm2NativeBridge.generate(
-                        engineHandle = lfm2EngineHandle,
-                        stopHandle = lfm2StopFlag,
-                        systemPrompt = Lfm2Constants.STORY_SYSTEM_PROMPT,
-                        userPrompt = englishPrompt,
-                        maxTokens = config.maxTokens,
-                        temperature = config.temperature,
-                        minP = config.minP,
-                        repeatPenalty = config.repeatPenalty,
-                        seed = config.seed,
-                        callback = object : GenerationCallback {
-                            override fun onToken(
-                                text: String,
-                                generatedTokens: Int,
-                                outputBytes: Int,
-                                elapsedMs: Long,
-                            ) {
-                                val cleaned = Lfm2Constants.stripControlTokens(text)
-                                englishBuilder.append(cleaned)
-                                lastOutputBytes = outputBytes
-                                lastElapsedMs = elapsedMs
-                                if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
-                                    lastUiEmitMs = elapsedMs
-                                    val snapshot = Lfm2Constants.stripControlTokens(englishBuilder.toString())
-                                    _uiState.update {
-                                        it.copy(
-                                            generatedEnglishStory = snapshot,
-                                            generatedContinuation = snapshot,
-                                            stats = GenerationStats(generatedTokens, outputBytes, elapsedMs),
-                                        )
+                    val callback = object : GenerationCallback {
+                        override fun onToken(
+                            text: String,
+                            generatedTokens: Int,
+                            outputBytes: Int,
+                            elapsedMs: Long,
+                        ) {
+                            val cleaned = stripTokensFor(engine, text)
+                            beatBuilder.append(cleaned)
+                            lastOutputBytes = outputBytes
+                            lastElapsedMs = elapsedMs
+
+                            if (!loopStopped && elapsedMs - lastLoopCheckMs >= 160L && beatBuilder.length >= 64) {
+                                lastLoopCheckMs = elapsedMs
+                                val check = StoryCoherenceGuard.checkForLoop(
+                                    stripTokensFor(engine, beatBuilder.toString()),
+                                )
+                                if (check.isLooping) {
+                                    loopStopped = true
+                                    trimmedLoopBeat = check.trimmedText
+                                    if (isBitnet) {
+                                        BitNetNativeBridge.triggerStop(activeStopFlag)
+                                    } else {
+                                        Lfm2NativeBridge.triggerStop(activeStopFlag)
                                     }
+                                    return
                                 }
                             }
-                        },
-                    )
+
+                            if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
+                                lastUiEmitMs = elapsedMs
+                                val beatSnapshot = stripTokensFor(engine, beatBuilder.toString())
+                                val combinedSnapshot = if (isContinuation) {
+                                    StoryCoherenceGuard.stitchContinuation(previousEnglishStory, beatSnapshot)
+                                } else {
+                                    beatSnapshot
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        generatedEnglishStory = combinedSnapshot,
+                                        generatedContinuation = combinedSnapshot,
+                                        stats = GenerationStats(generatedTokens, outputBytes, elapsedMs),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isBitnet) {
+                        BitNetNativeBridge.generate(
+                            engineHandle = bitnetEngineHandle,
+                            stopHandle = activeStopFlag,
+                            systemPrompt = Lfm2Constants.STORY_SYSTEM_PROMPT,
+                            userPrompt = structuredPrompt,
+                            maxTokens = config.maxTokens,
+                            temperature = config.temperature,
+                            minP = config.minP,
+                            repeatPenalty = config.repeatPenalty,
+                            seed = config.seed,
+                            callback = callback,
+                        )
+                    } else {
+                        Lfm2NativeBridge.generate(
+                            engineHandle = lfm2EngineHandle,
+                            stopHandle = activeStopFlag,
+                            systemPrompt = Lfm2Constants.STORY_SYSTEM_PROMPT,
+                            userPrompt = structuredPrompt,
+                            maxTokens = config.maxTokens,
+                            temperature = config.temperature,
+                            minP = config.minP,
+                            repeatPenalty = config.repeatPenalty,
+                            seed = config.seed,
+                            callback = callback,
+                        )
+                    }
                 }
 
-                // Step 3: Clean final English prose
-                val finalEnglish = Lfm2Constants.stripControlTokens(englishBuilder.toString()).trim()
+                val rawBeat = trimmedLoopBeat
+                    ?: stripTokensFor(engine, beatBuilder.toString()).trim()
+                val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(rawBeat) else null
+                val cleanBeat = when {
+                    finalBeatCheck != null && finalBeatCheck.isLooping -> {
+                        loopStopped = true
+                        finalBeatCheck.trimmedText
+                    }
+                    else -> rawBeat
+                }.trim()
 
-                // Step 4: Translate English story -> target language off main thread if non-English
+                val finalEnglish = if (isContinuation) {
+                    StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
+                } else {
+                    cleanBeat
+                }
+
                 val finalTranslated = if (language.requiresTranslation && finalEnglish.isNotEmpty()) {
                     _uiState.update {
                         it.copy(
@@ -737,6 +1105,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         generatedTranslatedStory = finalTranslated,
                         generatedContinuation = finalTranslated.ifEmpty { finalEnglish },
                         showOriginalEnglish = false,
+                        loopGuardTriggered = loopStopped,
+                        statusMessage = if (loopStopped) "Loop guard trimmed repetition cleanly" else null,
                         stats = GenerationStats(
                             tokensGenerated = totalTokens.coerceAtLeast(it.stats.tokensGenerated),
                             outputBytes = lastOutputBytes,
@@ -745,13 +1115,19 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
-                val partialEnglish = Lfm2Constants.stripControlTokens(englishBuilder.toString()).trim()
+                val rawBeat = trimmedLoopBeat ?: stripTokensFor(engine, beatBuilder.toString()).trim()
+                val fallbackEnglish = if (isContinuation) {
+                    StoryCoherenceGuard.stitchContinuation(previousEnglishStory, rawBeat)
+                } else {
+                    rawBeat
+                }
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
                         generationStage = GenerationStage.IDLE,
-                        generatedEnglishStory = partialEnglish,
-                        generatedContinuation = partialEnglish,
+                        generatedEnglishStory = fallbackEnglish,
+                        generatedContinuation = fallbackEnglish,
+                        loopGuardTriggered = loopStopped,
                         engineState = EngineLoadState.Error(err.message ?: "Pipeline error"),
                         errorMessage = err.message ?: "Story generation failed",
                     )
@@ -760,22 +1136,29 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startLegacyRustPipeline(rawPrompt: String, state: StoryUiState) {
+    private fun startLegacyRustPipeline(
+        rawPrompt: String,
+        state: StoryUiState,
+        previousEnglishStory: String,
+        isContinuation: Boolean,
+    ) {
         val model = state.activeModel ?: return
         val tokenizer = state.activeTokenizer ?: return
         val sampler = state.sampler
         val language = state.selectedLanguage
+        val storyBible = state.storyBible
 
         StoryNativeBridge.resetStop(rustStopFlag)
         _uiState.update {
             it.copy(
                 isGenerating = true,
-                generatedContinuation = "",
-                generatedEnglishStory = "",
-                generatedTranslatedStory = "",
+                generatedContinuation = if (isContinuation) it.generatedContinuation else "",
+                generatedEnglishStory = if (isContinuation) previousEnglishStory else "",
+                generatedTranslatedStory = if (isContinuation) it.generatedTranslatedStory else "",
                 generatedLanguage = language,
                 showOriginalEnglish = false,
-                generationStage = if (language.requiresTranslation) {
+                loopGuardTriggered = false,
+                generationStage = if (language.requiresTranslation && (rawPrompt.isNotBlank() || storyBible.hasContent)) {
                     GenerationStage.TRANSLATING_PROMPT
                 } else {
                     GenerationStage.WRITING_STORY
@@ -789,14 +1172,26 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         generationJob = viewModelScope.launch(Dispatchers.IO) {
             val sb = StringBuilder()
             var lastUiEmitMs = 0L
+            var lastLoopCheckMs = 0L
             var lastOutputBytes = 0
             var lastElapsedMs = 0L
+            var loopStopped = false
+            var trimmedLoopBeat: String? = null
+
             runCatching {
-                val englishPrompt = if (language.requiresTranslation) {
+                val englishPrompt = if (language.requiresTranslation && rawPrompt.isNotBlank()) {
                     translationManager.translateToEnglish(rawPrompt, language)
                 } else {
                     rawPrompt
                 }
+                val englishBible = translateBibleToEnglish(storyBible, language)
+                val structuredPrompt = StoryCoherenceGuard.buildUserPrompt(
+                    prompt = englishPrompt,
+                    bible = englishBible,
+                    previousEnglishStory = previousEnglishStory,
+                    isContinuation = isContinuation,
+                    ctxSize = model.metadata.maxSeqLen,
+                )
 
                 val totalTokens = withContext(rustDispatcher) {
                     if (rustEngineHandle == 0L ||
@@ -826,7 +1221,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     StoryNativeBridge.generate(
                         engineHandle = rustEngineHandle,
                         stopHandle = rustStopFlag,
-                        prompt = englishPrompt,
+                        prompt = structuredPrompt,
                         sampler = sampler,
                         callback = object : GenerationCallback {
                             override fun onToken(
@@ -839,13 +1234,30 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                                 sb.append(cleaned)
                                 lastOutputBytes = outputBytes
                                 lastElapsedMs = elapsedMs
+
+                                if (!loopStopped && elapsedMs - lastLoopCheckMs >= 160L && sb.length >= 64) {
+                                    lastLoopCheckMs = elapsedMs
+                                    val check = StoryCoherenceGuard.checkForLoop(sb.toString())
+                                    if (check.isLooping) {
+                                        loopStopped = true
+                                        trimmedLoopBeat = check.trimmedText
+                                        StoryNativeBridge.triggerStop(rustStopFlag)
+                                        return
+                                    }
+                                }
+
                                 if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
                                     lastUiEmitMs = elapsedMs
-                                    val snapshot = sb.toString()
+                                    val beatSnapshot = sb.toString()
+                                    val combined = if (isContinuation) {
+                                        StoryCoherenceGuard.stitchContinuation(previousEnglishStory, beatSnapshot)
+                                    } else {
+                                        beatSnapshot
+                                    }
                                     _uiState.update {
                                         it.copy(
-                                            generatedEnglishStory = snapshot,
-                                            generatedContinuation = snapshot,
+                                            generatedEnglishStory = combined,
+                                            generatedContinuation = combined,
                                             stats = GenerationStats(generatedTokens, outputBytes, elapsedMs),
                                         )
                                     }
@@ -855,7 +1267,21 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val finalEnglish = Lfm2Constants.stripControlTokens(sb.toString()).trim()
+                val rawBeat = trimmedLoopBeat ?: Lfm2Constants.stripControlTokens(sb.toString()).trim()
+                val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(rawBeat) else null
+                val cleanBeat = when {
+                    finalBeatCheck != null && finalBeatCheck.isLooping -> {
+                        loopStopped = true
+                        finalBeatCheck.trimmedText
+                    }
+                    else -> rawBeat
+                }.trim()
+                val finalEnglish = if (isContinuation) {
+                    StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
+                } else {
+                    cleanBeat
+                }
+
                 val finalTranslated = if (language.requiresTranslation && finalEnglish.isNotEmpty()) {
                     _uiState.update { it.copy(generationStage = GenerationStage.TRANSLATING_STORY) }
                     translationManager.translateFromEnglish(finalEnglish, language).trim()
@@ -872,6 +1298,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         generatedTranslatedStory = finalTranslated,
                         generatedContinuation = finalTranslated.ifEmpty { finalEnglish },
                         showOriginalEnglish = false,
+                        loopGuardTriggered = loopStopped,
+                        statusMessage = if (loopStopped) "Loop guard trimmed repetition cleanly" else null,
                         stats = GenerationStats(
                             tokensGenerated = totalTokens.coerceAtLeast(it.stats.tokensGenerated),
                             outputBytes = lastOutputBytes,
@@ -884,6 +1312,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isGenerating = false,
                         generationStage = GenerationStage.IDLE,
+                        loopGuardTriggered = loopStopped,
                         engineState = EngineLoadState.Error(err.message ?: "Engine error"),
                         errorMessage = err.message ?: "Generation failed",
                     )
@@ -894,6 +1323,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopGeneration() {
         Lfm2NativeBridge.triggerStop(lfm2StopFlag)
+        BitNetNativeBridge.triggerStop(bitnetStopFlag)
         StoryNativeBridge.triggerStop(rustStopFlag)
     }
 
@@ -910,6 +1340,21 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         }
         loadedGgufPath = null
         loadedGgufCtxSize = 0
+    }
+
+    private fun scheduleBitnetReset() {
+        viewModelScope.launch(bitnetDispatcher) {
+            releaseBitnetEngineLocked()
+        }
+    }
+
+    private fun releaseBitnetEngineLocked() {
+        if (bitnetEngineHandle != 0L) {
+            BitNetNativeBridge.freeModel(bitnetEngineHandle)
+            bitnetEngineHandle = 0L
+        }
+        loadedBitnetPath = null
+        loadedBitnetCtxSize = 0
     }
 
     private fun scheduleRustResetIfNeeded() {
@@ -937,20 +1382,28 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         ggufDownloader.cancel()
+        bitnetDownloader.cancel()
         ggufDownloadJob?.cancel()
+        bitnetDownloadJob?.cancel()
         generationJob?.cancel()
         Lfm2NativeBridge.triggerStop(lfm2StopFlag)
+        BitNetNativeBridge.triggerStop(bitnetStopFlag)
         StoryNativeBridge.triggerStop(rustStopFlag)
         translationManager.close()
         lfm2Executor.execute {
             releaseLfm2EngineLocked()
             Lfm2NativeBridge.freeStopFlag(lfm2StopFlag)
         }
+        bitnetExecutor.execute {
+            releaseBitnetEngineLocked()
+            BitNetNativeBridge.freeStopFlag(bitnetStopFlag)
+        }
         rustExecutor.execute {
             releaseRustEngineLocked()
             StoryNativeBridge.freeStopFlag(rustStopFlag)
         }
         lfm2Executor.shutdown()
+        bitnetExecutor.shutdown()
         rustExecutor.shutdown()
     }
 }

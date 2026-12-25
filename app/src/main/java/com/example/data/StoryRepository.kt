@@ -3,12 +3,16 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.engine.BitNetConstants
+import com.example.engine.BitNetNativeBridge
+import com.example.engine.GgufEngineType
 import com.example.engine.Lfm2Config
 import com.example.engine.Lfm2Constants
 import com.example.engine.Lfm2NativeBridge
 import com.example.engine.ModelArtifact
 import com.example.engine.ModelMetadata
 import com.example.engine.SamplerConfig
+import com.example.engine.StoryBible
 import com.example.engine.StoryLanguage
 import com.example.engine.StoryNativeBridge
 import com.example.engine.TokenizerArtifact
@@ -22,6 +26,7 @@ import java.util.UUID
 class StoryRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
+    private val bitnetDir = File(modelsDir, "bitnet").apply { mkdirs() }
     private val tokenizersDir = File(context.filesDir, "tokenizers").apply { mkdirs() }
 
     fun getDefaultGgufFile(): File = File(modelsDir, Lfm2Constants.MODEL_FILE_NAME)
@@ -90,6 +95,79 @@ class StoryRepository(private val context: Context) {
         saveGgufModelPath(null)
     }
 
+    fun getDefaultBitnetFile(): File = File(bitnetDir, BitNetConstants.MODEL_FILE_NAME)
+
+    fun getBitnetPartFile(): File = File(bitnetDir, "${BitNetConstants.MODEL_FILE_NAME}.part")
+
+    fun resolveExistingBitnetFile(): File? {
+        val savedPath = prefs.getString(KEY_BITNET_PATH, null)
+        if (!savedPath.isNullOrBlank()) {
+            val savedFile = File(savedPath)
+            if (savedFile.exists() && GgufModelDownloader.hasValidGgufMagic(savedFile)) {
+                return savedFile
+            }
+        }
+        val defaultFile = getDefaultBitnetFile()
+        if (defaultFile.exists() && GgufModelDownloader.hasValidGgufMagic(defaultFile)) {
+            prefs.edit().putString(KEY_BITNET_PATH, defaultFile.absolutePath).apply()
+            return defaultFile
+        }
+        val anyBitnet = bitnetDir.listFiles()?.firstOrNull {
+            it.isFile && it.name.endsWith(".gguf", ignoreCase = true) &&
+                GgufModelDownloader.hasValidGgufMagic(it)
+        }
+        if (anyBitnet != null) {
+            prefs.edit().putString(KEY_BITNET_PATH, anyBitnet.absolutePath).apply()
+        }
+        return anyBitnet
+    }
+
+    fun saveBitnetModelPath(path: String?) {
+        prefs.edit().putString(KEY_BITNET_PATH, path).apply()
+    }
+
+    fun importBitnetFromUri(uri: Uri): File {
+        val originalName = resolveDisplayName(uri) ?: BitNetConstants.MODEL_FILE_NAME
+        val safeName = sanitizeGgufFileName(originalName, fallback = BitNetConstants.MODEL_FILE_NAME)
+        val targetFile = File(bitnetDir, safeName)
+        val tempFile = File(bitnetDir, ".tmp_${UUID.randomUUID()}.gguf")
+        try {
+            copyUriToFile(uri, tempFile)
+            if (!GgufModelDownloader.hasValidGgufMagic(tempFile)) {
+                throw IllegalArgumentException("Selected file is not a valid BitNet GGUF model (missing GGUF header).")
+            }
+            if (BitNetNativeBridge.isAvailable) {
+                BitNetNativeBridge.inspectGguf(tempFile.absolutePath)
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            saveBitnetModelPath(targetFile.absolutePath)
+            return targetFile
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
+        }
+    }
+
+    fun deleteBitnetModel(path: String?) {
+        if (!path.isNullOrBlank()) {
+            deleteFile(path)
+        }
+        val part = getBitnetPartFile()
+        if (part.exists()) part.delete()
+        saveBitnetModelPath(null)
+    }
+
+    fun loadActiveGgufEngine(): GgufEngineType =
+        GgufEngineType.fromPref(prefs.getString(KEY_ACTIVE_GGUF_ENGINE, GgufEngineType.LFM2.prefValue))
+
+    fun saveActiveGgufEngine(engine: GgufEngineType) {
+        prefs.edit().putString(KEY_ACTIVE_GGUF_ENGINE, engine.prefValue).apply()
+    }
+
     fun loadSelectedLanguage(): StoryLanguage =
         StoryLanguage.fromCode(prefs.getString(KEY_STORY_LANGUAGE, StoryLanguage.ENGLISH.code))
 
@@ -122,6 +200,20 @@ class StoryRepository(private val context: Context) {
             .putInt(KEY_LFM2_CTX, cfg.ctxSize)
             .putInt(KEY_LFM2_MAX_TOKENS, cfg.maxTokens)
             .putLong(KEY_LFM2_SEED, cfg.seed)
+            .apply()
+    }
+
+    fun loadStoryBible(): StoryBible = StoryBible(
+        characters = prefs.getString(KEY_BIBLE_CHARACTERS, "").orEmpty(),
+        setting = prefs.getString(KEY_BIBLE_SETTING, "").orEmpty(),
+        keyFacts = prefs.getString(KEY_BIBLE_FACTS, "").orEmpty(),
+    )
+
+    fun saveStoryBible(bible: StoryBible) {
+        prefs.edit()
+            .putString(KEY_BIBLE_CHARACTERS, bible.characters)
+            .putString(KEY_BIBLE_SETTING, bible.setting)
+            .putString(KEY_BIBLE_FACTS, bible.keyFacts)
             .apply()
     }
 
@@ -442,13 +534,13 @@ class StoryRepository(private val context: Context) {
         return if (name.endsWith(".bin", ignoreCase = true)) name else "$name.bin"
     }
 
-    private fun sanitizeGgufFileName(raw: String): String {
+    private fun sanitizeGgufFileName(raw: String, fallback: String = Lfm2Constants.MODEL_FILE_NAME): String {
         val cleaned = raw
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
             .trim('_')
-        val name = cleaned.ifBlank { Lfm2Constants.MODEL_FILE_NAME }
+        val name = cleaned.ifBlank { fallback }
         return if (name.endsWith(".gguf", ignoreCase = true)) name else "$name.gguf"
     }
 
@@ -480,6 +572,8 @@ class StoryRepository(private val context: Context) {
         private const val KEY_SEED = "sampler_seed"
         private const val KEY_MODEL_TEMPS = "model_temperatures_json"
         private const val KEY_GGUF_PATH = "gguf_model_path"
+        private const val KEY_BITNET_PATH = "bitnet_model_path"
+        private const val KEY_ACTIVE_GGUF_ENGINE = "active_gguf_engine"
         private const val KEY_STORY_LANGUAGE = "story_language_code"
         private const val KEY_LFM2_TEMP = "lfm2_temp"
         private const val KEY_LFM2_MIN_P = "lfm2_min_p"
@@ -487,5 +581,8 @@ class StoryRepository(private val context: Context) {
         private const val KEY_LFM2_CTX = "lfm2_ctx_size"
         private const val KEY_LFM2_MAX_TOKENS = "lfm2_max_tokens"
         private const val KEY_LFM2_SEED = "lfm2_seed"
+        private const val KEY_BIBLE_CHARACTERS = "story_bible_characters"
+        private const val KEY_BIBLE_SETTING = "story_bible_setting"
+        private const val KEY_BIBLE_FACTS = "story_bible_facts"
     }
 }

@@ -554,7 +554,7 @@ private fun SettingsRuntimeCard(state: StoryUiState) {
                 )
             }
             Text(
-                text = "Non-English prompts are translated locally to English via ML Kit, processed by LFM2-1.2B (llama.cpp), then translated back to your chosen language — zero cloud APIs at runtime.",
+                text = "Non-English prompts are translated locally to English via ML Kit, processed by LFM2 (llama.cpp) or BitNet (bitnet.cpp), then translated back to your chosen language — zero cloud APIs at runtime.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -570,7 +570,7 @@ private fun SettingsRuntimeCard(state: StoryUiState) {
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = "ABI: ${state.deviceAbi} (arm64-v8a) · llama.cpp: ${if (state.lfm2NativeAvailable) "ready" else "unavailable"} · Rust JNI: ${if (state.nativeAvailable) "ready" else "unavailable"}",
+                    text = "ABI: ${state.deviceAbi} (arm64-v8a) · llama.cpp: ${if (state.lfm2NativeAvailable) "ready" else "unavailable"} · bitnet.cpp: ${if (state.bitnetNativeAvailable) "ready" else "unavailable"} · Rust JNI: ${if (state.nativeAvailable) "ready" else "unavailable"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
