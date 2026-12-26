@@ -10,6 +10,8 @@ import com.example.data.StoryRepository
 import com.example.engine.AppTab
 import com.example.engine.BitNetConstants
 import com.example.engine.BitNetNativeBridge
+import com.example.engine.ChatMessage
+import com.example.engine.ChatRole
 import com.example.engine.EngineLoadState
 import com.example.engine.FormatUtils
 import com.example.engine.GenerationCallback
@@ -26,6 +28,7 @@ import com.example.engine.StoryBible
 import com.example.engine.StoryCoherenceGuard
 import com.example.engine.StoryLanguage
 import com.example.engine.StoryNativeBridge
+import com.example.engine.StoryRegister
 import com.example.engine.StoryUiState
 import com.example.engine.TokenizerArtifact
 import com.example.engine.TranslationManager
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.random.Random
 
@@ -104,6 +108,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         val savedLfm2Config = repository.loadLfm2Config()
         val savedLanguage = repository.loadSelectedLanguage()
         val savedStoryBible = repository.loadStoryBible()
+        val savedSystemInstructions = repository.loadCustomSystemInstructions()
+        val savedRegister = repository.loadStoryRegister()
 
         val existingGguf = repository.resolveExistingGgufFile()
         val partialBytes = repository.getGgufPartFile().takeIf { it.exists() }?.length() ?: 0L
@@ -149,6 +155,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             lfm2Config = savedLfm2Config,
             selectedLanguage = savedLanguage,
             storyBible = savedStoryBible,
+            customSystemInstructions = savedSystemInstructions,
+            storyRegister = savedRegister,
             models = models,
             tokenizers = tokenizers,
             activeModelId = activeModelId,
@@ -190,6 +198,30 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         val empty = StoryBible()
         repository.saveStoryBible(empty)
         _uiState.update { it.copy(storyBible = empty, statusMessage = "Story Bible cleared") }
+    }
+
+    fun setInstructionsSheetVisible(visible: Boolean) {
+        _uiState.update { it.copy(showInstructionsSheet = visible) }
+    }
+
+    fun updateCustomSystemInstructions(text: String) {
+        repository.saveCustomSystemInstructions(text)
+        _uiState.update { it.copy(customSystemInstructions = text) }
+    }
+
+    fun clearCustomSystemInstructions() {
+        repository.saveCustomSystemInstructions("")
+        _uiState.update {
+            it.copy(
+                customSystemInstructions = "",
+                statusMessage = "System instructions reset to default",
+            )
+        }
+    }
+
+    fun selectStoryRegister(register: StoryRegister) {
+        repository.saveStoryRegister(register)
+        _uiState.update { it.copy(storyRegister = register) }
     }
 
     fun setSamplerSheetVisible(visible: Boolean) {
@@ -335,8 +367,12 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearStory() {
+        if (_uiState.value.isGenerating) return
         _uiState.update {
             it.copy(
+                chatMessages = emptyList(),
+                activeStreamingMessageId = null,
+                hiddenWorldState = "",
                 generatedContinuation = "",
                 generatedEnglishStory = "",
                 generatedTranslatedStory = "",
@@ -890,13 +926,57 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             Lfm2NativeBridge.resetStop(activeStopFlag)
         }
         generationStopRequested = false
-        val willRunScenePlan = !isContinuation && rawPrompt.isNotBlank()
+
+        val snapshotState = _uiState.value
+        val previousWorldState = if (isContinuation) snapshotState.hiddenWorldState else ""
+        val previousTranslatedStory = if (isContinuation) snapshotState.generatedTranslatedStory else ""
+        val customInstructions = snapshotState.customSystemInstructions
+        val register = snapshotState.storyRegister
+        val willRunScenePlan = rawPrompt.isNotBlank()
+
+        val userBubbleText = when {
+            rawPrompt.isNotBlank() -> rawPrompt
+            isContinuation -> "Continue with the next beat"
+            else -> ""
+        }
+        val userMsgId = UUID.randomUUID().toString()
+        val assistantMsgId = UUID.randomUUID().toString()
+        val initialMessages = buildList {
+            if (isContinuation) addAll(snapshotState.chatMessages)
+            if (userBubbleText.isNotBlank()) {
+                add(
+                    ChatMessage(
+                        id = userMsgId,
+                        role = ChatRole.USER,
+                        text = userBubbleText,
+                        language = language,
+                        isContinuation = isContinuation,
+                    ),
+                )
+            }
+            add(
+                ChatMessage(
+                    id = assistantMsgId,
+                    role = ChatRole.ASSISTANT,
+                    text = "",
+                    language = language,
+                    isStreaming = true,
+                    engineLabel = "${engine.label} (${engine.runtimeName})",
+                    isContinuation = isContinuation,
+                ),
+            )
+        }
+
         _uiState.update {
             it.copy(
+                prompt = "",
                 isGenerating = true,
+                chatMessages = initialMessages,
+                activeStreamingMessageId = assistantMsgId,
+                hiddenWorldState = previousWorldState,
                 generatedContinuation = if (isContinuation) it.generatedContinuation else "",
                 generatedEnglishStory = if (isContinuation) previousEnglishStory else "",
-                generatedTranslatedStory = if (isContinuation) it.generatedTranslatedStory else "",
+                generatedTranslatedStory = if (isContinuation) previousTranslatedStory else "",
                 generatedLanguage = language,
                 showOriginalEnglish = false,
                 loopGuardTriggered = false,
@@ -922,6 +1002,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             var lastElapsedMs = 0L
             var loopStopped = false
             var trimmedLoopBeat: String? = null
+            var updatedWorldState = previousWorldState
 
             runCatching {
                 val englishPrompt = if (language.requiresTranslation && rawPrompt.isNotBlank()) {
@@ -1017,8 +1098,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
 
-                    // Pass 1 (hidden): rewrite pronoun-heavy user idea into an explicit character scene plan
-                    val resolvedPrompt = if (!isContinuation && englishPrompt.isNotBlank()) {
+                    // Pass 1 (hidden): extract World State card + pronoun-free 2-sentence plan
+                    val resolvedPrompt = if (englishPrompt.isNotBlank()) {
                         _uiState.update { it.copy(generationStage = GenerationStage.PLANNING_SCENE) }
                         val planBuilder = StringBuilder()
                         val planCallback = object : GenerationCallback {
@@ -1028,13 +1109,17 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                                 outputBytes: Int,
                                 elapsedMs: Long,
                             ) {
-                                // Keep Pass 1 strictly hidden from UI state and story output
+                                // Keep Pass 1 strictly hidden from UI state and chat bubbles
                                 planBuilder.append(stripTokensFor(engine, text))
                             }
                         }
                         runNativeGenerate(
                             systemPrompt = Lfm2Constants.SCENE_PLAN_SYSTEM_PROMPT,
-                            userPrompt = StoryCoherenceGuard.buildScenePlanPrompt(englishPrompt),
+                            userPrompt = StoryCoherenceGuard.buildScenePlanPrompt(
+                                userPrompt = englishPrompt,
+                                previousWorldState = previousWorldState,
+                                bible = englishBible,
+                            ),
                             maxTokens = Lfm2Constants.SCENE_PLAN_MAX_TOKENS.coerceAtMost(config.ctxSize - 64),
                             temperature = Lfm2Constants.SCENE_PLAN_TEMPERATURE,
                             minP = Lfm2Constants.SCENE_PLAN_MIN_P,
@@ -1045,6 +1130,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                             return@withContext 0
                         }
                         val cleanPlan = stripTokensFor(engine, planBuilder.toString())
+                        updatedWorldState = StoryCoherenceGuard.extractWorldState(cleanPlan, previousWorldState)
                         StoryCoherenceGuard.resolveScenePlan(
                             rawPlan = cleanPlan,
                             fallbackPrompt = englishPrompt,
@@ -1053,20 +1139,25 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         englishPrompt
                     }
 
-                    val structuredPrompt = StoryCoherenceGuard.buildUserPrompt(
-                        prompt = resolvedPrompt,
+                    val isTranslationMode = language.requiresTranslation
+                    val effectiveRegister = if (isTranslationMode) StoryRegister.SIMPLE else register
+                    val pass2SystemPrompt = StoryCoherenceGuard.buildPass2SystemPrompt(
+                        isTranslationMode = isTranslationMode,
+                        register = effectiveRegister,
+                        customInstructions = customInstructions,
+                    )
+                    val structuredPrompt = StoryCoherenceGuard.buildGroundedPass2Prompt(
+                        resolvedPlan = resolvedPrompt,
+                        originalUserPrompt = englishPrompt,
                         bible = englishBible,
+                        worldState = updatedWorldState,
                         previousEnglishStory = previousEnglishStory,
                         isContinuation = isContinuation,
                         ctxSize = config.ctxSize,
+                        register = effectiveRegister,
+                        isTranslationMode = isTranslationMode,
+                        customInstructions = customInstructions,
                     )
-
-                    val isTranslationMode = language.requiresTranslation
-                    val pass2SystemPrompt = if (isTranslationMode) {
-                        Lfm2Constants.TRANSLATION_STORY_SYSTEM_PROMPT
-                    } else {
-                        Lfm2Constants.ENGLISH_STORY_SYSTEM_PROMPT
-                    }
                     val pass2Temperature = if (isTranslationMode) {
                         Lfm2Constants.TRANSLATION_STORY_TEMPERATURE
                     } else {
@@ -1075,7 +1166,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     val pass2MaxTokens = Lfm2Constants.TWO_PASS_STORY_MAX_TOKENS
                         .coerceAtMost(config.ctxSize - 64)
 
-                    // Pass 2 (visible): stream final story using the hidden Pass 1 plan
+                    // Pass 2 (visible): stream grounded story into the assistant chat bubble
                     _uiState.update { it.copy(generationStage = GenerationStage.WRITING_STORY) }
 
                     val callback = object : GenerationCallback {
@@ -1109,14 +1200,28 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
                             if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
                                 lastUiEmitMs = elapsedMs
-                                val beatSnapshot = stripTokensFor(engine, beatBuilder.toString())
+                                val beatSnapshot = StoryCoherenceGuard.stripLeakedScaffoldHeaders(
+                                    stripTokensFor(engine, beatBuilder.toString()),
+                                )
                                 val combinedSnapshot = if (isContinuation) {
                                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, beatSnapshot)
                                 } else {
                                     beatSnapshot
                                 }
-                                _uiState.update {
-                                    it.copy(
+                                _uiState.update { current ->
+                                    current.copy(
+                                        chatMessages = current.chatMessages.map { msg ->
+                                            if (msg.id == assistantMsgId) {
+                                                msg.copy(
+                                                    text = beatSnapshot,
+                                                    englishText = beatSnapshot,
+                                                    tokensGenerated = generatedTokens,
+                                                    elapsedMs = elapsedMs,
+                                                )
+                                            } else {
+                                                msg
+                                            }
+                                        },
                                         generatedEnglishStory = combinedSnapshot,
                                         generatedContinuation = combinedSnapshot,
                                         stats = GenerationStats(generatedTokens, outputBytes, elapsedMs),
@@ -1138,50 +1243,91 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (generationStopRequested && beatBuilder.isEmpty()) {
-                    return@runCatching Triple(0, if (isContinuation) previousEnglishStory else "", "")
+                    return@runCatching Triple(0, "", "")
                 }
 
                 val rawBeat = trimmedLoopBeat
                     ?: stripTokensFor(engine, beatBuilder.toString()).trim()
-                val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(rawBeat) else null
+                val headerCleanedBeat = StoryCoherenceGuard.stripLeakedScaffoldHeaders(rawBeat)
+                val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(headerCleanedBeat) else null
                 val loopTrimmedBeat = when {
                     finalBeatCheck != null && finalBeatCheck.isLooping -> {
                         loopStopped = true
                         finalBeatCheck.trimmedText
                     }
-                    else -> rawBeat
+                    else -> headerCleanedBeat
                 }.trim()
                 val cleanBeat = StoryCoherenceGuard.trimToLastCompleteSentence(loopTrimmedBeat)
 
-                val finalEnglish = if (isContinuation) {
-                    StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
-                } else {
-                    cleanBeat
-                }
-
-                val finalTranslated = if (language.requiresTranslation && finalEnglish.isNotEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            generatedEnglishStory = finalEnglish,
+                val beatTranslated = if (language.requiresTranslation && cleanBeat.isNotEmpty()) {
+                    _uiState.update { current ->
+                        val stitchedEnglishPreview = if (isContinuation) {
+                            StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
+                        } else {
+                            cleanBeat
+                        }
+                        current.copy(
+                            generatedEnglishStory = stitchedEnglishPreview,
                             generationStage = GenerationStage.TRANSLATING_STORY,
+                            chatMessages = current.chatMessages.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    msg.copy(text = cleanBeat, englishText = cleanBeat)
+                                } else {
+                                    msg
+                                }
+                            },
                             stats = GenerationStats(
-                                tokensGenerated = totalTokens.coerceAtLeast(it.stats.tokensGenerated),
+                                tokensGenerated = totalTokens.coerceAtLeast(current.stats.tokensGenerated),
                                 outputBytes = lastOutputBytes,
                                 elapsedMs = lastElapsedMs,
                             ),
                         )
                     }
-                    translationManager.translateFromEnglish(finalEnglish, language).trim()
+                    translationManager.translateFromEnglish(cleanBeat, language).trim()
                 } else {
                     ""
                 }
 
-                Triple(totalTokens, finalEnglish, finalTranslated)
-            }.onSuccess { (totalTokens, finalEnglish, finalTranslated) ->
-                _uiState.update {
-                    it.copy(
+                Triple(totalTokens, cleanBeat, beatTranslated)
+            }.onSuccess { (totalTokens, cleanBeat, beatTranslated) ->
+                val stoppedEmpty = generationStopRequested && cleanBeat.isEmpty()
+                val finalEnglish = when {
+                    stoppedEmpty -> if (isContinuation) previousEnglishStory else ""
+                    isContinuation -> StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
+                    else -> cleanBeat
+                }
+                val finalTranslated = when {
+                    stoppedEmpty -> previousTranslatedStory
+                    isContinuation && previousTranslatedStory.isNotBlank() && beatTranslated.isNotBlank() ->
+                        "$previousTranslatedStory\n\n$beatTranslated"
+                    else -> beatTranslated
+                }
+                _uiState.update { current ->
+                    val updatedMsgs = if (stoppedEmpty) {
+                        current.chatMessages.filterNot { it.id == assistantMsgId || it.id == userMsgId }
+                    } else {
+                        current.chatMessages.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(
+                                    text = beatTranslated.ifEmpty { cleanBeat },
+                                    englishText = cleanBeat,
+                                    translatedText = beatTranslated,
+                                    isStreaming = false,
+                                    loopTrimmed = loopStopped,
+                                    tokensGenerated = totalTokens.coerceAtLeast(current.stats.tokensGenerated),
+                                    elapsedMs = lastElapsedMs,
+                                )
+                            } else {
+                                msg
+                            }
+                        }
+                    }
+                    current.copy(
                         isGenerating = false,
+                        activeStreamingMessageId = null,
                         generationStage = GenerationStage.IDLE,
+                        hiddenWorldState = if (stoppedEmpty) previousWorldState else updatedWorldState,
+                        chatMessages = updatedMsgs,
                         generatedEnglishStory = finalEnglish,
                         generatedTranslatedStory = finalTranslated,
                         generatedContinuation = finalTranslated.ifEmpty { finalEnglish },
@@ -1189,23 +1335,38 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         loopGuardTriggered = loopStopped,
                         statusMessage = if (loopStopped) "Loop guard trimmed repetition cleanly" else null,
                         stats = GenerationStats(
-                            tokensGenerated = totalTokens.coerceAtLeast(it.stats.tokensGenerated),
+                            tokensGenerated = totalTokens.coerceAtLeast(current.stats.tokensGenerated),
                             outputBytes = lastOutputBytes,
                             elapsedMs = lastElapsedMs,
                         ),
                     )
                 }
             }.onFailure { err ->
-                val rawBeat = trimmedLoopBeat ?: stripTokensFor(engine, beatBuilder.toString()).trim()
+                val rawBeat = StoryCoherenceGuard.stripLeakedScaffoldHeaders(
+                    trimmedLoopBeat ?: stripTokensFor(engine, beatBuilder.toString()).trim(),
+                )
                 val fallbackEnglish = if (isContinuation) {
                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, rawBeat)
                 } else {
                     rawBeat
                 }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         isGenerating = false,
+                        activeStreamingMessageId = null,
                         generationStage = GenerationStage.IDLE,
+                        chatMessages = current.chatMessages.mapNotNull { msg ->
+                            when {
+                                msg.id == assistantMsgId && rawBeat.isBlank() -> null
+                                msg.id == assistantMsgId -> msg.copy(
+                                    text = rawBeat,
+                                    englishText = rawBeat,
+                                    isStreaming = false,
+                                    loopTrimmed = loopStopped,
+                                )
+                                else -> msg
+                            }
+                        },
                         generatedEnglishStory = fallbackEnglish,
                         generatedContinuation = fallbackEnglish,
                         loopGuardTriggered = loopStopped,
@@ -1230,12 +1391,48 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         val storyBible = state.storyBible
 
         StoryNativeBridge.resetStop(rustStopFlag)
+        val previousTranslatedStory = if (isContinuation) state.generatedTranslatedStory else ""
+        val userBubbleText = when {
+            rawPrompt.isNotBlank() -> rawPrompt
+            isContinuation -> "Continue with the next beat"
+            else -> ""
+        }
+        val userMsgId = UUID.randomUUID().toString()
+        val assistantMsgId = UUID.randomUUID().toString()
+        val initialMessages = buildList {
+            if (isContinuation) addAll(state.chatMessages)
+            if (userBubbleText.isNotBlank()) {
+                add(
+                    ChatMessage(
+                        id = userMsgId,
+                        role = ChatRole.USER,
+                        text = userBubbleText,
+                        language = language,
+                        isContinuation = isContinuation,
+                    ),
+                )
+            }
+            add(
+                ChatMessage(
+                    id = assistantMsgId,
+                    role = ChatRole.ASSISTANT,
+                    text = "",
+                    language = language,
+                    isStreaming = true,
+                    engineLabel = model.displayName,
+                    isContinuation = isContinuation,
+                ),
+            )
+        }
         _uiState.update {
             it.copy(
+                prompt = "",
                 isGenerating = true,
+                chatMessages = initialMessages,
+                activeStreamingMessageId = assistantMsgId,
                 generatedContinuation = if (isContinuation) it.generatedContinuation else "",
                 generatedEnglishStory = if (isContinuation) previousEnglishStory else "",
-                generatedTranslatedStory = if (isContinuation) it.generatedTranslatedStory else "",
+                generatedTranslatedStory = if (isContinuation) previousTranslatedStory else "",
                 generatedLanguage = language,
                 showOriginalEnglish = false,
                 loopGuardTriggered = false,
@@ -1335,8 +1532,20 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                                     } else {
                                         beatSnapshot
                                     }
-                                    _uiState.update {
-                                        it.copy(
+                                    _uiState.update { current ->
+                                        current.copy(
+                                            chatMessages = current.chatMessages.map { msg ->
+                                                if (msg.id == assistantMsgId) {
+                                                    msg.copy(
+                                                        text = beatSnapshot,
+                                                        englishText = beatSnapshot,
+                                                        tokensGenerated = generatedTokens,
+                                                        elapsedMs = elapsedMs,
+                                                    )
+                                                } else {
+                                                    msg
+                                                }
+                                            },
                                             generatedEnglishStory = combined,
                                             generatedContinuation = combined,
                                             stats = GenerationStats(generatedTokens, outputBytes, elapsedMs),
@@ -1350,31 +1559,53 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
                 val rawBeat = trimmedLoopBeat ?: Lfm2Constants.stripControlTokens(sb.toString()).trim()
                 val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(rawBeat) else null
-                val cleanBeat = when {
+                val loopTrimmedBeat = when {
                     finalBeatCheck != null && finalBeatCheck.isLooping -> {
                         loopStopped = true
                         finalBeatCheck.trimmedText
                     }
                     else -> rawBeat
                 }.trim()
+                val cleanBeat = StoryCoherenceGuard.trimToLastCompleteSentence(loopTrimmedBeat)
+
+                val beatTranslated = if (language.requiresTranslation && cleanBeat.isNotEmpty()) {
+                    _uiState.update { it.copy(generationStage = GenerationStage.TRANSLATING_STORY) }
+                    translationManager.translateFromEnglish(cleanBeat, language).trim()
+                } else {
+                    ""
+                }
+                Triple(totalTokens, cleanBeat, beatTranslated)
+            }.onSuccess { (totalTokens, cleanBeat, beatTranslated) ->
                 val finalEnglish = if (isContinuation) {
                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
                 } else {
                     cleanBeat
                 }
-
-                val finalTranslated = if (language.requiresTranslation && finalEnglish.isNotEmpty()) {
-                    _uiState.update { it.copy(generationStage = GenerationStage.TRANSLATING_STORY) }
-                    translationManager.translateFromEnglish(finalEnglish, language).trim()
+                val finalTranslated = if (isContinuation && previousTranslatedStory.isNotBlank() && beatTranslated.isNotBlank()) {
+                    "$previousTranslatedStory\n\n$beatTranslated"
                 } else {
-                    ""
+                    beatTranslated
                 }
-                Triple(totalTokens, finalEnglish, finalTranslated)
-            }.onSuccess { (totalTokens, finalEnglish, finalTranslated) ->
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         isGenerating = false,
+                        activeStreamingMessageId = null,
                         generationStage = GenerationStage.IDLE,
+                        chatMessages = current.chatMessages.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(
+                                    text = beatTranslated.ifEmpty { cleanBeat },
+                                    englishText = cleanBeat,
+                                    translatedText = beatTranslated,
+                                    isStreaming = false,
+                                    loopTrimmed = loopStopped,
+                                    tokensGenerated = totalTokens.coerceAtLeast(current.stats.tokensGenerated),
+                                    elapsedMs = lastElapsedMs,
+                                )
+                            } else {
+                                msg
+                            }
+                        },
                         generatedEnglishStory = finalEnglish,
                         generatedTranslatedStory = finalTranslated,
                         generatedContinuation = finalTranslated.ifEmpty { finalEnglish },
@@ -1382,17 +1613,20 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         loopGuardTriggered = loopStopped,
                         statusMessage = if (loopStopped) "Loop guard trimmed repetition cleanly" else null,
                         stats = GenerationStats(
-                            tokensGenerated = totalTokens.coerceAtLeast(it.stats.tokensGenerated),
+                            tokensGenerated = totalTokens.coerceAtLeast(current.stats.tokensGenerated),
                             outputBytes = lastOutputBytes,
                             elapsedMs = lastElapsedMs,
                         ),
                     )
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         isGenerating = false,
+                        activeStreamingMessageId = null,
                         generationStage = GenerationStage.IDLE,
+                        chatMessages = current.chatMessages.filterNot { it.id == assistantMsgId && it.text.isBlank() }
+                            .map { msg -> if (msg.id == assistantMsgId) msg.copy(isStreaming = false) else msg },
                         loopGuardTriggered = loopStopped,
                         engineState = EngineLoadState.Error(err.message ?: "Engine error"),
                         errorMessage = err.message ?: "Generation failed",

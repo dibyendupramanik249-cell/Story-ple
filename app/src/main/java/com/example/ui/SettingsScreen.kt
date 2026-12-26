@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Storage
@@ -33,10 +36,12 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,7 +63,9 @@ import com.example.engine.FormatUtils
 import com.example.engine.Lfm2Config
 import com.example.engine.Lfm2Constants
 import com.example.engine.StoryLanguage
+import com.example.engine.StoryRegister
 import com.example.engine.StoryUiState
+import com.example.engine.SystemInstructionPresets
 import java.util.Locale
 
 @Composable
@@ -69,6 +76,9 @@ fun SettingsScreen(
     onDeleteLanguagePack: (StoryLanguage) -> Unit,
     onRefreshLanguagePacks: () -> Unit,
     onUpdateLfm2Config: ((Lfm2Config) -> Lfm2Config) -> Unit,
+    onUpdateCustomInstructions: (String) -> Unit,
+    onClearCustomInstructions: () -> Unit,
+    onSelectRegister: (StoryRegister) -> Unit,
 ) {
     var pendingDeletePack by remember { mutableStateOf<StoryLanguage?>(null) }
     val translatableLanguages = remember {
@@ -86,6 +96,19 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // System Instructions & Writing Style
+            item {
+                SystemInstructionsSettingsCard(
+                    customInstructions = state.customSystemInstructions,
+                    selectedRegister = state.storyRegister,
+                    isTranslationMode = state.selectedLanguage.requiresTranslation,
+                    enabled = !state.isGenerating,
+                    onUpdateInstructions = onUpdateCustomInstructions,
+                    onClearInstructions = onClearCustomInstructions,
+                    onSelectRegister = onSelectRegister,
+                )
+            }
+
             // LFM2 Context & Generation Defaults
             item {
                 Row(
@@ -226,6 +249,130 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun SystemInstructionsSettingsCard(
+    customInstructions: String,
+    selectedRegister: StoryRegister,
+    isTranslationMode: Boolean,
+    enabled: Boolean,
+    onUpdateInstructions: (String) -> Unit,
+    onClearInstructions: () -> Unit,
+    onSelectRegister: (StoryRegister) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 1.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "System Instructions",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                if (customInstructions.isNotBlank()) {
+                    TextButton(
+                        onClick = onClearInstructions,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_clear_instructions_button"),
+                    ) {
+                        Text("Reset")
+                    }
+                }
+            }
+            Text(
+                text = "Applied to every story and pinned at the end of the prompt to stop small offline models from dropping rules or drifting tone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SystemInstructionPresets.all.forEach { preset ->
+                    FilterChip(
+                        selected = customInstructions.trim() == preset.instructions.trim(),
+                        onClick = { onUpdateInstructions(preset.instructions) },
+                        enabled = enabled,
+                        label = { Text(preset.label, maxLines = 1) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_preset_${preset.id}"),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = customInstructions,
+                onValueChange = onUpdateInstructions,
+                label = { Text("Custom instructions (optional)") },
+                placeholder = { Text("Short sentences. No magic. Keep names explicit.") },
+                enabled = enabled,
+                minLines = 3,
+                maxLines = 5,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_system_instructions_input"),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                text = "Writing Style & Vocabulary",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = if (isTranslationMode) {
+                    "Translation mode forces Simple vocabulary for cleaner ML Kit output."
+                } else {
+                    selectedRegister.subtitle
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StoryRegister.entries.forEach { reg ->
+                    FilterChip(
+                        selected = selectedRegister == reg,
+                        onClick = { onSelectRegister(reg) },
+                        enabled = enabled,
+                        label = { Text(reg.label, maxLines = 1) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_register_${reg.prefValue}"),
+                    )
+                }
+            }
+        }
     }
 }
 

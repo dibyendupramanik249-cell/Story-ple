@@ -80,11 +80,36 @@ class StoryCoherenceGuardTest {
     }
 
     @Test
-    fun scenePlanPromptContainsExactInstructionAndUserIdea() {
-        val prompt = StoryCoherenceGuard.buildScenePlanPrompt("  she told her she lost it  ")
+    fun scenePlanPromptRequestsStructuredStateAndPronounFreePlan() {
+        val prompt = StoryCoherenceGuard.buildScenePlanPrompt(
+            userPrompt = "  she told her she lost it  ",
+            previousWorldState = "LOCATION: Harbor pier",
+            bible = StoryBible(characters = "Maya, Leo"),
+        )
+        assertTrue(prompt.contains("CHARACTERS:"))
+        assertTrue(prompt.contains("LOCATION:"))
+        assertTrue(prompt.contains("OBJECTS:"))
+        assertTrue(prompt.contains("PLAN:"))
+        assertTrue(prompt.contains("Previous World State:"))
+        assertTrue(prompt.contains("Idea: she told her she lost it"))
+    }
+
+    @Test
+    fun extractWorldStateAndResolvePlanParseStructuredCard() {
+        val card = """
+            CHARACTERS: Maya (lantern maker), Leo (guard)
+            LOCATION: Clocktower dock at dusk
+            OBJECTS: Brass key held by Maya
+            PLAN: Maya hands the brass key to Leo beside the wooden dock. Leo locks the iron gate.
+        """.trimIndent()
+        val worldState = StoryCoherenceGuard.extractWorldState(card)
+        assertTrue(worldState.contains("CHARACTERS: Maya (lantern maker), Leo (guard)"))
+        assertTrue(worldState.contains("LOCATION: Clocktower dock at dusk"))
+        assertTrue(worldState.contains("OBJECTS: Brass key held by Maya"))
+
         assertEquals(
-            "List the characters and rewrite the idea below in 2 short sentences using exact names or roles instead of pronouns like she, her, he, him, or it. Only output the rewritten plan.\n\nIdea: she told her she lost it",
-            prompt,
+            "Maya hands the brass key to Leo beside the wooden dock. Leo locks the iron gate.",
+            StoryCoherenceGuard.resolveScenePlan(card, "fallback"),
         )
     }
 
@@ -97,6 +122,44 @@ class StoryCoherenceGuardTest {
 
         val plan = "Characters: Maya, Leo.\nMaya handed the brass key to Leo at the dock."
         assertEquals(plan, StoryCoherenceGuard.resolveScenePlan(plan, idea))
+    }
+
+    @Test
+    fun constraintFooterPinsExplicitRulesRegisterAndCustomInstructions() {
+        val prompt = StoryCoherenceGuard.buildGroundedPass2Prompt(
+            resolvedPlan = "Maya opens the wooden box inside the shop.",
+            originalUserPrompt = "Maya opens the box without magic, ending with silence.",
+            bible = StoryBible(characters = "Maya, Leo"),
+            worldState = "LOCATION: Quiet clock shop",
+            previousEnglishStory = "",
+            isContinuation = false,
+            ctxSize = 1024,
+            register = com.example.engine.StoryRegister.SIMPLE,
+            isTranslationMode = false,
+            customInstructions = "Keep every paragraph to two short sentences.",
+        )
+        assertTrue(prompt.contains("World State (do not contradict):"))
+        assertTrue(prompt.contains("RULES TO OBEY:"))
+        assertTrue(prompt.contains("Maya, Leo"))
+        assertTrue(prompt.contains("without magic"))
+        assertTrue(prompt.contains("System rule: Keep every paragraph to two short sentences."))
+        assertTrue(prompt.contains("Register: Simple"))
+    }
+
+    @Test
+    fun stripLeakedScaffoldHeadersRemovesPlannerPrefixes() {
+        val leaked = """
+            CHARACTERS: Maya, Leo
+            LOCATION: Pier
+            OBJECTS: Brass key
+            PLAN: Maya walks to Leo.
+
+            Maya walked down the wet stone pier toward Leo.
+        """.trimIndent()
+        assertEquals(
+            "Maya walked down the wet stone pier toward Leo.",
+            StoryCoherenceGuard.stripLeakedScaffoldHeaders(leaked),
+        )
     }
 
     @Test

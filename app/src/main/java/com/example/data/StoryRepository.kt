@@ -14,6 +14,7 @@ import com.example.engine.ModelMetadata
 import com.example.engine.SamplerConfig
 import com.example.engine.StoryBible
 import com.example.engine.StoryLanguage
+import com.example.engine.StoryRegister
 import com.example.engine.StoryNativeBridge
 import com.example.engine.TokenizerArtifact
 import com.example.engine.TokenizerMetadata
@@ -215,6 +216,20 @@ class StoryRepository(private val context: Context) {
             .putString(KEY_BIBLE_SETTING, bible.setting)
             .putString(KEY_BIBLE_FACTS, bible.keyFacts)
             .apply()
+    }
+
+    fun loadCustomSystemInstructions(): String =
+        prefs.getString(KEY_SYSTEM_INSTRUCTIONS, "").orEmpty()
+
+    fun saveCustomSystemInstructions(instructions: String) {
+        prefs.edit().putString(KEY_SYSTEM_INSTRUCTIONS, instructions).apply()
+    }
+
+    fun loadStoryRegister(): StoryRegister =
+        StoryRegister.fromPref(prefs.getString(KEY_STORY_REGISTER, StoryRegister.EVERYDAY.prefValue))
+
+    fun saveStoryRegister(register: StoryRegister) {
+        prefs.edit().putString(KEY_STORY_REGISTER, register.prefValue).apply()
     }
 
     fun loadModels(): List<ModelArtifact> {
@@ -584,5 +599,7 @@ class StoryRepository(private val context: Context) {
         private const val KEY_BIBLE_CHARACTERS = "story_bible_characters"
         private const val KEY_BIBLE_SETTING = "story_bible_setting"
         private const val KEY_BIBLE_FACTS = "story_bible_facts"
+        private const val KEY_SYSTEM_INSTRUCTIONS = "custom_system_instructions"
+        private const val KEY_STORY_REGISTER = "story_register_mode"
     }
 }

@@ -18,17 +18,27 @@ object Lfm2Constants {
     const val EXPECTED_MODEL_BYTES = 730_893_248L
 
     const val SCENE_PLAN_SYSTEM_PROMPT =
-        "You are a careful scene planner. Output only the requested character list and rewritten 2-sentence plan. Do not write the story."
+        "You extract a compact scene state card and rewrite messy prompts with exact names only. Replace every pronoun (he, she, him, her, his, they, them, it) with an exact character name or object noun. Never write the story."
 
     const val ENGLISH_STORY_SYSTEM_PROMPT =
-        "You are a grounded creative storyteller. Write vivid, engaging, cohesive story prose based on the scene plan. Keep every character explicitly named instead of using ambiguous pronouns (he/she/they/it) whenever two or more characters or objects share a scene. Describe physical objects literally and consistently, maintain clear cause and effect, never repeat sentences or phrases, and finish with a complete ending sentence. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
+        "You are a grounded storyteller. Follow every rule in order:\n" +
+        "1. Keep every character, location, and object consistent with the World State.\n" +
+        "2. Always repeat exact character names instead of ambiguous pronouns (he/she/him/her/they/it).\n" +
+        "3. Never teleport characters or change who holds an object without showing the action.\n" +
+        "4. Follow the user's constraints and vocabulary style strictly.\n" +
+        "5. Output pure story prose only with a complete ending sentence. No headers, no notes, no lists."
 
     const val TRANSLATION_STORY_SYSTEM_PROMPT =
-        "You are a clear, grounded storyteller writing for translation. Use simple everyday English words and short sentences. Repeat character names clearly instead of pronouns like he, she, her, him, or it. Describe objects literally and keep every fact consistent. Avoid idioms, metaphors, and repeated sentences. Finish with a complete ending sentence. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
+        "You are a grounded storyteller writing clear English for translation. Follow every rule:\n" +
+        "1. Use simple everyday words and short sentences (6 to 14 words each).\n" +
+        "2. Repeat exact character names instead of he, she, him, her, they, or it.\n" +
+        "3. Keep every location and object literal and consistent with the World State.\n" +
+        "4. No idioms, no slang, no metaphors, no repeated sentences.\n" +
+        "5. Output pure story prose only with a complete ending sentence. No headers, no notes, no lists."
 
     const val STORY_SYSTEM_PROMPT = ENGLISH_STORY_SYSTEM_PROMPT
 
-    const val SCENE_PLAN_MAX_TOKENS = 120
+    const val SCENE_PLAN_MAX_TOKENS = 160
     const val SCENE_PLAN_TEMPERATURE = 0.2f
     const val SCENE_PLAN_MIN_P = 0.05f
     const val SCENE_PLAN_REPEAT_PENALTY = 1.10f

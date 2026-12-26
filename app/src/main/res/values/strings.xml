@@ -26,4 +26,8 @@
     <string name="cd_download_bitnet">Download BitNet 1.58-bit offline model</string>
     <string name="cd_import_bitnet">Import local BitNet GGUF model</string>
     <string name="cd_select_engine">Select active offline engine</string>
+    <string name="cd_system_instructions">Open system instructions and Story Bible</string>
+    <string name="cd_new_chat">Start a new chat</string>
+    <string name="cd_send_prompt">Send prompt</string>
+    <string name="cd_stop_generation">Stop generating</string>
 </resources>

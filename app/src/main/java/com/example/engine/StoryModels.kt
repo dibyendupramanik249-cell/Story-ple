@@ -101,6 +101,108 @@ enum class GenerationStage(val label: String) {
     TRANSLATING_STORY("Translating story…"),
 }
 
+enum class StoryRegister(
+    val prefValue: String,
+    val label: String,
+    val subtitle: String,
+    val lexicalRule: String,
+) {
+    EVERYDAY(
+        prefValue = "everyday",
+        label = "Everyday",
+        subtitle = "Clear modern words, balanced tone",
+        lexicalRule = "Use natural, clear everyday English. Avoid archaic words, slang, and purple prose.",
+    ),
+    SIMPLE(
+        prefValue = "simple",
+        label = "Simple",
+        subtitle = "Short sentences, plain words (best for translation)",
+        lexicalRule = "Use only basic common words and short sentences (6 to 12 words). No idioms, slang, or metaphors.",
+    ),
+    LITERARY(
+        prefValue = "literary",
+        label = "Vivid",
+        subtitle = "Concrete sensory prose, still grounded",
+        lexicalRule = "Use vivid, literal sensory details with precise concrete nouns and verbs. Avoid clichés and vague abstractions.",
+    ),
+    GENTLE(
+        prefValue = "gentle",
+        label = "Gentle",
+        subtitle = "Warm, comforting, easy-to-follow tone",
+        lexicalRule = "Use warm, calm, friendly everyday language suitable for all ages. Keep conflict mild and comforting.",
+    );
+
+    companion object {
+        fun fromPref(value: String?): StoryRegister =
+            entries.firstOrNull { it.prefValue.equals(value, ignoreCase = true) } ?: EVERYDAY
+    }
+}
+
+data class SystemInstructionPreset(
+    val id: String,
+    val label: String,
+    val instructions: String,
+)
+
+object SystemInstructionPresets {
+    val all: List<SystemInstructionPreset> = listOf(
+        SystemInstructionPreset(
+            id = "grounded",
+            label = "Grounded",
+            instructions = "Write realistic cause-and-effect scenes. Keep character roles, positions, and held objects consistent throughout. Always name characters instead of using he, she, or it.",
+        ),
+        SystemInstructionPreset(
+            id = "simple_clear",
+            label = "Simple & Clear",
+            instructions = "Use short sentences and everyday words only. No idioms or slang. Repeat character names clearly and end with a complete, calm final sentence.",
+        ),
+        SystemInstructionPreset(
+            id = "cozy",
+            label = "Cozy Bedtime",
+            instructions = "Write in a warm, soothing tone with gentle pacing and vivid comforting details. End on a peaceful, complete sentence.",
+        ),
+        SystemInstructionPreset(
+            id = "mystery",
+            label = "Mystery",
+            instructions = "Focus on physical clues, exact object locations, and sharp observations. Never contradict who saw or touched an object.",
+        ),
+    )
+}
+
+enum class ChatRole {
+    USER,
+    ASSISTANT,
+}
+
+data class ChatMessage(
+    val id: String,
+    val role: ChatRole,
+    val text: String,
+    val englishText: String = "",
+    val translatedText: String = "",
+    val language: StoryLanguage = StoryLanguage.ENGLISH,
+    val isStreaming: Boolean = false,
+    val loopTrimmed: Boolean = false,
+    val tokensGenerated: Int = 0,
+    val elapsedMs: Long = 0L,
+    val engineLabel: String = "",
+    val isContinuation: Boolean = false,
+) {
+    val canToggleOriginalEnglish: Boolean
+        get() = role == ChatRole.ASSISTANT &&
+            language.requiresTranslation &&
+            englishText.isNotEmpty() &&
+            translatedText.isNotEmpty()
+
+    fun displayText(showOriginalEnglish: Boolean): String = when {
+        role == ChatRole.USER -> text
+        language.requiresTranslation && !showOriginalEnglish && translatedText.isNotEmpty() -> translatedText
+        language.requiresTranslation && showOriginalEnglish && englishText.isNotEmpty() -> englishText
+        englishText.isNotEmpty() -> englishText
+        else -> text
+    }
+}
+
 sealed interface GgufModelState {
     data class NotInstalled(val partialBytes: Long = 0L) : GgufModelState
     data class Downloading(val downloadedBytes: Long, val totalBytes: Long) : GgufModelState {
@@ -149,10 +251,16 @@ data class StoryUiState(
     val isImportingModel: Boolean = false,
     val isImportingTokenizer: Boolean = false,
     val quantizingModelId: String? = null,
-    // Story composer & reader state
+    // Story composer, system instructions & chatbot state
     val prompt: String = "",
     val storyBible: StoryBible = StoryBible(),
+    val customSystemInstructions: String = "",
+    val storyRegister: StoryRegister = StoryRegister.EVERYDAY,
+    val hiddenWorldState: String = "",
     val showStoryBible: Boolean = false,
+    val showInstructionsSheet: Boolean = false,
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val activeStreamingMessageId: String? = null,
     val generatedContinuation: String = "",
     val generatedEnglishStory: String = "",
     val generatedTranslatedStory: String = "",

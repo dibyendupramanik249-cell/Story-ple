@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,53 +28,44 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -84,36 +76,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.engine.EngineLoadState
+import com.example.engine.ChatMessage
+import com.example.engine.ChatRole
 import com.example.engine.FormatUtils
 import com.example.engine.GenerationStage
 import com.example.engine.GgufEngineType
 import com.example.engine.GgufModelState
 import com.example.engine.Lfm2Config
-import com.example.engine.Lfm2Constants
 import com.example.engine.SamplerConfig
 import com.example.engine.StoryBible
 import com.example.engine.StoryLanguage
+import com.example.engine.StoryRegister
 import com.example.engine.StoryUiState
 import com.example.ui.theme.StoryProseStyle
-import java.util.Locale
 
 private val StarterPrompts = listOf(
-    "A lantern maker discovers a secret doorway beneath the old clocktower.",
-    "The rain stopped right as Mira unfolded the silver map.",
-    "Every night at midnight, the lighthouse blinked twice toward the forest.",
+    "A lantern maker finds a brass key hidden inside an old clocktower.",
+    "Maya hands Leo a silver map before the harbor storm begins.",
+    "At midnight, the lighthouse blinks twice toward the quiet pine forest.",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,14 +118,17 @@ fun StudioScreen(
     onContinue: () -> Unit,
     onStop: () -> Unit,
     onClearStory: () -> Unit,
-    onToggleStoryBible: () -> Unit,
+    onOpenInstructions: () -> Unit,
+    onDismissInstructions: () -> Unit,
+    onUpdateCustomInstructions: (String) -> Unit,
+    onClearCustomInstructions: () -> Unit,
+    onSelectRegister: (StoryRegister) -> Unit,
     onUpdateStoryBible: ((StoryBible) -> StoryBible) -> Unit,
     onClearStoryBible: () -> Unit,
     onOpenModels: () -> Unit,
     onSelectEngine: (GgufEngineType) -> Unit,
     onOpenSampler: () -> Unit,
     onDismissSampler: () -> Unit,
-    onUpdateTemperature: (Float) -> Unit,
     onUpdateSampler: ((SamplerConfig) -> SamplerConfig) -> Unit,
     onUpdateLfm2Config: ((Lfm2Config) -> Lfm2Config) -> Unit,
     onSelectLanguage: (StoryLanguage) -> Unit,
@@ -142,19 +138,22 @@ fun StudioScreen(
     onCopyFeedback: () -> Unit,
 ) {
     val context = LocalContext.current
-    val storyScroll = rememberScrollState()
-
-    LaunchedEffect(state.fullStoryText.length) {
-        if (state.isGenerating) {
-            storyScroll.animateScrollTo(storyScroll.maxValue)
-        }
-    }
-
-    val hasStory = state.fullStoryText.isNotEmpty()
+    val listState = rememberLazyListState()
     val useGguf = state.resolvedGgufEngine != null
     val readyToRun = state.isAnyEngineReady
-    val activeTemperature = if (useGguf) state.lfm2Config.temperature else state.sampler.temperature
-    val activeMaxTokens = if (useGguf) state.lfm2Config.maxTokens else state.sampler.maxTokens
+    val hasMessages = state.chatMessages.isNotEmpty()
+    val lastMessageTextLen = state.chatMessages.lastOrNull()?.text?.length ?: 0
+
+    LaunchedEffect(state.chatMessages.size, lastMessageTextLen, state.generationStage) {
+        if (state.chatMessages.isNotEmpty()) {
+            val targetIdx = state.chatMessages.lastIndex
+            if (state.isGenerating) {
+                listState.scrollToItem(targetIdx)
+            } else {
+                listState.animateScrollToItem(targetIdx)
+            }
+        }
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -163,328 +162,118 @@ fun StudioScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .widthIn(max = 780.dp),
         ) {
-            ActiveEngineStrip(
+            // Compact single-row chatbot top strip
+            StudioTopBarStrip(
                 state = state,
-                onClick = onOpenModels,
+                onOpenModels = onOpenModels,
                 onSelectEngine = onSelectEngine,
+                onSelectLanguage = onSelectLanguage,
+                onOpenInstructions = onOpenInstructions,
+                onClearStory = onClearStory,
             )
 
-            StoryBibleCard(
-                bible = state.storyBible,
-                expanded = state.showStoryBible,
-                enabled = !state.isGenerating,
-                onToggle = onToggleStoryBible,
-                onUpdate = onUpdateStoryBible,
-                onClear = onClearStoryBible,
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
             )
 
-            // Main Story Reading Canvas
-            Surface(
+            // Main spacious chat thread
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 1.dp,
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Canvas header with live stage & telemetry
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                if (!hasMessages) {
+                    EmptyChatWelcome(
+                        readyToRun = readyToRun,
+                        selectedLanguage = state.selectedLanguage,
+                        hasCustomInstructions = state.customSystemInstructions.isNotBlank(),
+                        onOpenModels = onOpenModels,
+                        onOpenInstructions = onOpenInstructions,
+                        onPickStarter = onPromptChange,
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            StatusDot(
-                                active = state.isGenerating,
-                                ready = readyToRun,
-                            )
-                            Text(
-                                text = when {
-                                    state.generationStage != GenerationStage.IDLE ->
-                                        if (state.generationStage == GenerationStage.WRITING_STORY && state.stats.tokensGenerated > 0) {
-                                            "${state.generationStage.label} · ${FormatUtils.formatTokPerSec(state.stats.tokensPerSecond)}"
-                                        } else {
-                                            state.generationStage.label
-                                        }
-                                    state.engineState is EngineLoadState.Loading -> "Loading model…"
-                                    state.isGenerating -> "Writing story… · ${FormatUtils.formatTokPerSec(state.stats.tokensPerSecond)}"
-                                    state.stats.tokensGenerated > 0 ->
-                                        "${state.stats.tokensGenerated} TOK · ${FormatUtils.formatSeconds(state.stats.elapsedMs)} · ${FormatUtils.formatTokPerSec(state.stats.tokensPerSecond)}"
-                                    else -> "STORY CANVAS · ${state.selectedLanguage.displayName.uppercase(Locale.US)}"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (hasStory) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        copyToClipboard(context, state.fullStoryText)
+                        items(state.chatMessages, key = { it.id }) { message ->
+                            if (message.role == ChatRole.USER) {
+                                UserChatBubble(text = message.text)
+                            } else {
+                                AssistantChatBubble(
+                                    message = message,
+                                    stage = if (message.isStreaming) state.generationStage else GenerationStage.IDLE,
+                                    showOriginalEnglish = state.showOriginalEnglish,
+                                    onToggleOriginalEnglish = onToggleShowOriginalEnglish,
+                                    onCopy = {
+                                        copyToClipboard(
+                                            context,
+                                            message.displayText(state.showOriginalEnglish),
+                                        )
                                         onCopyFeedback()
                                     },
-                                    modifier = Modifier.testTag("copy_story_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = stringResource(R.string.cd_copy_story),
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { shareStory(context, state.fullStoryText) },
-                                    modifier = Modifier.testTag("share_story_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Share,
-                                        contentDescription = stringResource(R.string.cd_share_story),
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (!state.isGenerating) {
-                                    IconButton(
-                                        onClick = onClearStory,
-                                        modifier = Modifier.testTag("clear_story_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteSweep,
-                                            contentDescription = stringResource(R.string.cd_clear_story),
-                                            modifier = Modifier.size(20.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    onShare = {
+                                        shareStory(
+                                            context,
+                                            message.displayText(state.showOriginalEnglish),
                                         )
-                                    }
-                                }
+                                    },
+                                )
                             }
-                        } else {
-                            Spacer(modifier = Modifier.height(48.dp))
                         }
-                    }
-
-                    // Toggle original English when viewing a translated story
-                    AnimatedVisibility(visible = state.canToggleOriginalEnglish) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = if (state.showOriginalEnglish) {
-                                    "Showing original English"
-                                } else {
-                                    "Translated to ${state.generatedLanguage.displayName}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            FilterChip(
-                                selected = state.showOriginalEnglish,
-                                onClick = onToggleShowOriginalEnglish,
-                                label = {
-                                    Text(
-                                        text = "Show original English",
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("toggle_original_english_chip"),
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    if (!hasStory && !state.isGenerating) {
-                        EmptyStoryCanvas(
-                            readyToRun = readyToRun,
-                            selectedLanguage = state.selectedLanguage,
-                            onOpenModels = onOpenModels,
-                            onPickStarter = onPromptChange,
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(storyScroll)
-                                .padding(horizontal = 20.dp, vertical = 18.dp),
-                        ) {
-                            StreamingStoryText(
-                                text = state.fullStoryText,
-                                isStreaming = state.isGenerating,
-                                stage = state.generationStage,
-                            )
+                        item(key = "bottom_spacer") {
+                            Spacer(modifier = Modifier.height(4.dp))
                         }
                     }
                 }
             }
 
-            // Prompt Composer Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 1.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    StoryLanguageRow(
-                        selectedLanguage = state.selectedLanguage,
-                        downloadedLanguageCodes = state.downloadedLanguageCodes,
-                        downloadingLanguageCode = state.downloadingLanguageCode,
-                        enabled = !state.isGenerating,
-                        onSelectLanguage = onSelectLanguage,
-                        onDownloadLanguagePack = onDownloadLanguagePack,
-                    )
+            // Slim quick-action chips row (only shown when useful)
+            StudioQuickChipsRow(
+                state = state,
+                onContinue = onContinue,
+                onOpenInstructions = onOpenInstructions,
+                onDownloadLanguagePack = onDownloadLanguagePack,
+            )
 
-                    OutlinedTextField(
-                        value = state.prompt,
-                        onValueChange = onPromptChange,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 76.dp, max = 140.dp)
-                            .testTag("prompt_input"),
-                        placeholder = {
-                            Text(
-                                text = if (state.selectedLanguage.requiresTranslation) {
-                                    "Write a story prompt in ${state.selectedLanguage.displayName}…"
-                                } else {
-                                    "Write an opening line for your story…"
-                                },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                        ),
-                        enabled = !state.isGenerating,
-                        maxLines = 5,
-                    )
+            // Minimal rounded chatbot composer
+            ChatComposerBar(
+                prompt = state.prompt,
+                isGenerating = state.isGenerating,
+                readyToRun = readyToRun,
+                hasConversation = hasMessages,
+                selectedLanguage = state.selectedLanguage,
+                onPromptChange = onPromptChange,
+                onOpenSampler = onOpenSampler,
+                onSend = onGenerate,
+                onStop = onStop,
+            )
+        }
+    }
 
-                    InlineTemperatureControl(
-                        temperature = activeTemperature,
-                        enabled = !state.isGenerating,
-                        onTemperatureChange = onUpdateTemperature,
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onOpenSampler,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("open_sampler_button"),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = stringResource(R.string.cd_sampling_settings),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (useGguf) {
-                                    "ctx ${state.lfm2Config.ctxSize} · $activeMaxTokens tok"
-                                } else {
-                                    "Sampling · $activeMaxTokens tok"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        if (state.isGenerating) {
-                            Button(
-                                onClick = onStop,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("stop_button"),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Stop")
-                            }
-                        } else {
-                            if (state.canContinueStory) {
-                                FilledTonalButton(
-                                    onClick = onContinue,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("continue_story_button"),
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                        contentDescription = stringResource(R.string.cd_continue_story),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Next Beat", maxLines = 1)
-                                }
-                            }
-                            Button(
-                                onClick = onGenerate,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("generate_button"),
-                                enabled = state.prompt.isNotBlank() && readyToRun,
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Generate", maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
+    if (state.showInstructionsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismissInstructions,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            InstructionsAndBibleSheetContent(
+                customInstructions = state.customSystemInstructions,
+                selectedRegister = state.storyRegister,
+                bible = state.storyBible,
+                isTranslationMode = state.selectedLanguage.requiresTranslation,
+                enabled = !state.isGenerating,
+                onUpdateInstructions = onUpdateCustomInstructions,
+                onClearInstructions = onClearCustomInstructions,
+                onSelectRegister = onSelectRegister,
+                onUpdateBible = onUpdateStoryBible,
+                onClearBible = onClearStoryBible,
+            )
         }
     }
 
@@ -514,162 +303,134 @@ fun StudioScreen(
 }
 
 @Composable
-private fun StoryBibleCard(
-    bible: StoryBible,
-    expanded: Boolean,
-    enabled: Boolean,
-    onToggle: () -> Unit,
-    onUpdate: ((StoryBible) -> StoryBible) -> Unit,
-    onClear: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (bible.hasContent) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable(onClick = onToggle)
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .testTag("story_bible_toggle"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Book,
-                    contentDescription = stringResource(R.string.cd_story_bible),
-                    tint = if (bible.hasContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (bible.hasContent) "Story Bible · ${bible.filledCount} pinned" else "Story Bible (optional memory)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Pinned notes keep character names, pronouns, locations, and objects consistent across scenes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = bible.characters,
-                        onValueChange = { txt -> onUpdate { it.copy(characters = txt) } },
-                        label = { Text("Characters & pronouns") },
-                        placeholder = { Text("Maya (lantern maker, she/her); Leo (brother, he/him)") },
-                        singleLine = true,
-                        enabled = enabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bible_characters_input"),
-                    )
-                    OutlinedTextField(
-                        value = bible.setting,
-                        onValueChange = { txt -> onUpdate { it.copy(setting = txt) } },
-                        label = { Text("Setting & location") },
-                        placeholder = { Text("Clocktower harbor, midnight, heavy rain") },
-                        singleLine = true,
-                        enabled = enabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bible_setting_input"),
-                    )
-                    OutlinedTextField(
-                        value = bible.keyFacts,
-                        onValueChange = { txt -> onUpdate { it.copy(keyFacts = txt) } },
-                        label = { Text("Key objects & facts") },
-                        placeholder = { Text("Silver map in Maya's coat; brass key missing") },
-                        singleLine = true,
-                        enabled = enabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bible_facts_input"),
-                    )
-                    if (bible.hasContent) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(
-                                onClick = onClear,
-                                enabled = enabled,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("clear_story_bible_button"),
-                            ) {
-                                Text("Clear notes")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StoryLanguageRow(
-    selectedLanguage: StoryLanguage,
-    downloadedLanguageCodes: Set<String>,
-    downloadingLanguageCode: String?,
-    enabled: Boolean,
+private fun StudioTopBarStrip(
+    state: StoryUiState,
+    onOpenModels: () -> Unit,
+    onSelectEngine: (GgufEngineType) -> Unit,
     onSelectLanguage: (StoryLanguage) -> Unit,
-    onDownloadLanguagePack: (StoryLanguage) -> Unit,
+    onOpenInstructions: () -> Unit,
+    onClearStory: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val isPackReady = !selectedLanguage.requiresTranslation ||
-        downloadedLanguageCodes.contains(selectedLanguage.mlKitCode)
-    val isDownloadingThis = downloadingLanguageCode == selectedLanguage.mlKitCode
+    var engineMenuExpanded by remember { mutableStateOf(false) }
+    var langMenuExpanded by remember { mutableStateOf(false) }
+
+    val activeEngine = state.resolvedGgufEngine
+    val ggufReady = when (activeEngine) {
+        GgufEngineType.BITNET -> state.bitnetState as? GgufModelState.Ready
+        GgufEngineType.LFM2 -> state.ggufState as? GgufModelState.Ready
+        null -> null
+    }
+    val bothReady = state.isLfm2ActiveReady && state.isBitnetActiveReady
+    val hasRulesActive = state.customSystemInstructions.isNotBlank() || state.storyBible.hasContent
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // Active engine pill (switches engines if both installed, else opens Models)
         Box {
             Surface(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = enabled) { expanded = true }
-                    .testTag("story_language_selector"),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable(enabled = !state.isGenerating) {
+                        if (bothReady) engineMenuExpanded = true else onOpenModels()
+                    }
+                    .testTag("active_engine_strip"),
+                shape = RoundedCornerShape(24.dp),
+                color = if (state.isAnyEngineReady) {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                },
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusDot(
+                        active = state.isGenerating,
+                        ready = state.isAnyEngineReady,
+                    )
+                    Text(
+                        text = when {
+                            activeEngine != null && ggufReady != null -> activeEngine.label
+                            state.isLegacyReady -> state.activeModel?.displayName?.take(12) ?: "Legacy"
+                            else -> "Load model"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (bothReady) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = stringResource(R.string.cd_select_engine),
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            DropdownMenu(
+                expanded = engineMenuExpanded,
+                onDismissRequest = { engineMenuExpanded = false },
+            ) {
+                GgufEngineType.entries.forEach { engine ->
+                    DropdownMenuItem(
+                        text = { Text("${engine.label} (${engine.runtimeName})") },
+                        trailingIcon = {
+                            if (activeEngine == engine) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Active",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                        onClick = {
+                            onSelectEngine(engine)
+                            engineMenuExpanded = false
+                        },
+                        modifier = Modifier.testTag("engine_chip_${engine.prefValue}"),
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Manage models…") },
+                    onClick = {
+                        engineMenuExpanded = false
+                        onOpenModels()
+                    },
+                )
+            }
+        }
+
+        // Compact language dropdown pill
+        Box {
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable(enabled = !state.isGenerating) { langMenuExpanded = true }
+                    .testTag("story_language_selector"),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Translate,
@@ -678,7 +439,7 @@ private fun StoryLanguageRow(
                         tint = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = selectedLanguage.displayName,
+                        text = state.selectedLanguage.displayName,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -691,24 +452,19 @@ private fun StoryLanguageRow(
                     )
                 }
             }
-
             DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
+                expanded = langMenuExpanded,
+                onDismissRequest = { langMenuExpanded = false },
             ) {
                 StoryLanguage.entries.forEach { lang ->
-                    val ready = !lang.requiresTranslation || downloadedLanguageCodes.contains(lang.mlKitCode)
+                    val ready = !lang.requiresTranslation ||
+                        state.downloadedLanguageCodes.contains(lang.mlKitCode)
                     DropdownMenuItem(
                         text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = "${lang.displayName} (${lang.nativeName})",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
+                            Text(
+                                text = "${lang.displayName} (${lang.nativeName})",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         },
                         trailingIcon = {
                             if (ready) {
@@ -722,7 +478,7 @@ private fun StoryLanguageRow(
                         },
                         onClick = {
                             onSelectLanguage(lang)
-                            expanded = false
+                            langMenuExpanded = false
                         },
                         modifier = Modifier.testTag("lang_option_${lang.code}"),
                     )
@@ -730,217 +486,497 @@ private fun StoryLanguageRow(
             }
         }
 
-        if (selectedLanguage.requiresTranslation) {
-            if (isDownloadingThis) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
+        Spacer(modifier = Modifier.weight(1f))
+
+        // System Instructions & Story Bible button with active dot
+        Box {
+            IconButton(
+                onClick = onOpenInstructions,
+                modifier = Modifier.testTag("system_instructions_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.EditNote,
+                    contentDescription = stringResource(R.string.cd_system_instructions),
+                    tint = if (hasRulesActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            if (hasRulesActive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 10.dp)
+                        .size(8.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
+                )
+            }
+        }
+
+        if (state.chatMessages.isNotEmpty() && !state.isGenerating) {
+            IconButton(
+                onClick = onClearStory,
+                modifier = Modifier.testTag("clear_story_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteSweep,
+                    contentDescription = stringResource(R.string.cd_new_chat),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserChatBubble(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 310.dp),
+            shape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = 20.dp,
+                bottomEnd = 6.dp,
+            ),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+            ),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantChatBubble(
+    message: ChatMessage,
+    stage: GenerationStage,
+    showOriginalEnglish: Boolean,
+    onToggleOriginalEnglish: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+) {
+    val displayed = message.displayText(showOriginalEnglish)
+    val useSerif = !message.language.requiresTranslation || showOriginalEnglish
+    val proseStyle = if (useSerif) {
+        StoryProseStyle.copy(color = MaterialTheme.colorScheme.onSurface)
+    } else {
+        MaterialTheme.typography.bodyLarge.copy(
+            fontSize = 16.5.sp,
+            lineHeight = 29.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+
+    val cursorColor = MaterialTheme.colorScheme.primary
+    val infinite = rememberInfiniteTransition(label = "chat_cursor")
+    val cursorAlpha by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.15f,
+        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+        label = "chat_cursor_alpha",
+    )
+
+    val bodyText = remember(displayed, message.isStreaming, cursorColor, cursorAlpha, MaterialTheme.colorScheme.onSurface) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = proseStyle.color)) {
+                append(displayed)
+            }
+            if (message.isStreaming && displayed.isNotEmpty()) {
+                withStyle(SpanStyle(color = cursorColor.copy(alpha = cursorAlpha))) {
+                    append(" ▍")
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Subtle assistant identity line
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 4.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.size(22.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoStories,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(13.dp),
                     )
+                }
+            }
+            Text(
+                text = if (message.engineLabel.isNotBlank()) "StoryPLE · ${message.engineLabel}" else "StoryPLE",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(
+                topStart = 6.dp,
+                topEnd = 20.dp,
+                bottomStart = 20.dp,
+                bottomEnd = 20.dp,
+            ),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 1.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (displayed.isNotEmpty()) {
                     Text(
-                        text = "Downloading pack…",
+                        text = bodyText,
+                        style = proseStyle,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = message.isStreaming && (
+                        displayed.isEmpty() ||
+                            stage == GenerationStage.TRANSLATING_PROMPT ||
+                            stage == GenerationStage.PLANNING_SCENE ||
+                            stage == GenerationStage.TRANSLATING_STORY ||
+                            stage == GenerationStage.LOADING_MODEL
+                        ),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (stage != GenerationStage.IDLE) stage.label else "Writing story...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Clean action bar beneath completed story bubbles
+        if (!message.isStreaming && displayed.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier.testTag("copy_story_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.cd_copy_story),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.testTag("share_story_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = stringResource(R.string.cd_share_story),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (message.canToggleOriginalEnglish) {
+                    FilterChip(
+                        selected = showOriginalEnglish,
+                        onClick = onToggleOriginalEnglish,
+                        label = {
+                            Text(
+                                text = if (showOriginalEnglish) "English" else "Show English",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_original_english_chip"),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (message.loopTrimmed) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = "Loop guard trimmed repetition",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(16.dp),
+                    )
+                }
+                if (message.tokensGenerated > 0) {
+                    Text(
+                        text = "${message.tokensGenerated} tok · ${FormatUtils.formatSeconds(message.elapsedMs)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioQuickChipsRow(
+    state: StoryUiState,
+    onContinue: () -> Unit,
+    onOpenInstructions: () -> Unit,
+    onDownloadLanguagePack: (StoryLanguage) -> Unit,
+) {
+    val needsPack = state.selectedLanguage.requiresTranslation && !state.isSelectedLanguageReady
+    val isDownloadingThis = state.downloadingLanguageCode == state.selectedLanguage.mlKitCode
+    val showNextBeat = state.canContinueStory
+    val showRulesChip = state.customSystemInstructions.isNotBlank() || state.storyBible.hasContent
+
+    if (!needsPack && !showNextBeat && !showRulesChip) return
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showNextBeat) {
+            FilterChip(
+                selected = false,
+                onClick = onContinue,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = stringResource(R.string.cd_continue_story),
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                label = { Text("Next Beat", maxLines = 1) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("continue_story_button"),
+            )
+        }
+        if (showRulesChip) {
+            FilterChip(
+                selected = true,
+                onClick = onOpenInstructions,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                label = { Text("Instructions on", maxLines = 1) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+        }
+        if (needsPack) {
+            FilterChip(
+                selected = false,
+                onClick = { onDownloadLanguagePack(state.selectedLanguage) },
+                enabled = !state.isGenerating && state.downloadingLanguageCode == null,
+                leadingIcon = {
+                    if (isDownloadingThis) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudDownload,
+                            contentDescription = stringResource(R.string.cd_download_language_pack),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                label = {
+                    Text(
+                        text = if (isDownloadingThis) {
+                            "Downloading ${state.selectedLanguage.displayName}…"
+                        } else {
+                            "Get ${state.selectedLanguage.displayName} pack"
+                        },
+                        maxLines = 1,
+                    )
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("studio_download_pack_button"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatComposerBar(
+    prompt: String,
+    isGenerating: Boolean,
+    readyToRun: Boolean,
+    hasConversation: Boolean,
+    selectedLanguage: StoryLanguage,
+    onPromptChange: (String) -> Unit,
+    onOpenSampler: () -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onOpenSampler,
+                enabled = !isGenerating,
+                modifier = Modifier.testTag("open_sampler_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = stringResource(R.string.cd_sampling_settings),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp, max = 132.dp)
+                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (prompt.isEmpty()) {
+                    Text(
+                        text = when {
+                            selectedLanguage.requiresTranslation ->
+                                "Write a story idea in ${selectedLanguage.displayName}…"
+                            hasConversation ->
+                                "Add a twist or write a new idea…"
+                            else ->
+                                "Message StoryPLE…"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            } else if (!isPackReady) {
-                TextButton(
-                    onClick = { onDownloadLanguagePack(selectedLanguage) },
-                    enabled = enabled && downloadingLanguageCode == null,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("studio_download_pack_button"),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CloudDownload,
-                        contentDescription = stringResource(R.string.cd_download_language_pack),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Download pack",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.OfflinePin,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.secondary,
-                    )
-                    Text(
-                        text = "Pack ready",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveEngineStrip(
-    state: StoryUiState,
-    onClick: () -> Unit,
-    onSelectEngine: (GgufEngineType) -> Unit,
-) {
-    val activeEngine = state.resolvedGgufEngine
-    val ggufReady = when (activeEngine) {
-        GgufEngineType.BITNET -> state.bitnetState as? GgufModelState.Ready
-        GgufEngineType.LFM2 -> state.ggufState as? GgufModelState.Ready
-        null -> null
-    }
-    val useGguf = activeEngine != null && ggufReady != null
-    val bothReady = state.isLfm2ActiveReady && state.isBitnetActiveReady
-    val model = state.activeModel
-    val tok = state.activeTokenizer
-    val hasIssue = !useGguf && (model == null || tok == null || state.hasVocabMismatch || !state.nativeAvailable)
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
-            .testTag("active_engine_strip"),
-        shape = MaterialTheme.shapes.medium,
-        color = if (hasIssue) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-        },
-        border = BorderStroke(
-            1.dp,
-            if (hasIssue) MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
-            else MaterialTheme.colorScheme.outlineVariant,
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = when {
-                        hasIssue -> Icons.Rounded.WarningAmber
-                        useGguf -> Icons.Rounded.OfflinePin
-                        else -> Icons.Outlined.Memory
-                    },
-                    contentDescription = stringResource(R.string.cd_engine_status),
-                    tint = if (hasIssue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    when {
-                        useGguf && ggufReady != null -> {
-                            Text(
-                                text = ggufReady.fileName.removeSuffix(".gguf"),
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${activeEngine.runtimeName} · ${FormatUtils.formatBytes(ggufReady.sizeBytes)} · ctx ${state.lfm2Config.ctxSize}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        model != null && tok != null -> {
-                            Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (state.hasVocabMismatch) {
-                                    "Vocab mismatch: model ${model.metadata.vocabSize} vs tok ${tok.metadata.vocabSize}"
-                                } else {
-                                    "${model.metadata.format} · ${FormatUtils.formatParams(model.metadata.totalParams)} · ${tok.metadata.format} ${tok.metadata.vocabSize} · ctx ${model.metadata.maxSeqLen}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (state.hasVocabMismatch) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        else -> {
-                            Text(
-                                text = "Offline model required",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                text = "Tap to download or import LFM2 or BitNet GGUF",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                if (useGguf) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = activeEngine.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            maxLines = 1,
-                        )
-                    }
-                } else if (model != null && !state.hasVocabMismatch) {
-                    FormatPill(
-                        text = model.metadata.format,
-                        isInt8 = model.metadata.isInt8,
-                    )
-                }
-            }
-
-            if (bothReady) {
-                Row(
+                BasicTextField(
+                    value = prompt,
+                    onValueChange = onPromptChange,
+                    enabled = !isGenerating,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    maxLines = 5,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .testTag("prompt_input"),
+                )
+            }
+
+            if (isGenerating) {
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onStop)
+                        .testTag("stop_button"),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.error,
                 ) {
-                    GgufEngineType.entries.forEach { engine ->
-                        FilterChip(
-                            selected = activeEngine == engine,
-                            onClick = { onSelectEngine(engine) },
-                            enabled = !state.isGenerating,
-                            label = {
-                                Text(
-                                    text = "${engine.label} (${engine.runtimeName})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = stringResource(R.string.cd_stop_generation),
+                            tint = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            } else {
+                val canSend = prompt.isNotBlank() && readyToRun
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canSend, onClick = onSend)
+                        .testTag("generate_button"),
+                    shape = CircleShape,
+                    color = if (canSend) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = stringResource(R.string.cd_send_prompt),
+                            tint = if (canSend) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                             },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("engine_chip_${engine.prefValue}"),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -950,23 +986,25 @@ private fun ActiveEngineStrip(
 }
 
 @Composable
-private fun EmptyStoryCanvas(
+private fun EmptyChatWelcome(
     readyToRun: Boolean,
     selectedLanguage: StoryLanguage,
+    hasCustomInstructions: Boolean,
     onOpenModels: () -> Unit,
+    onOpenInstructions: () -> Unit,
     onPickStarter: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+            color = MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.size(64.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -980,51 +1018,78 @@ private fun EmptyStoryCanvas(
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = if (readyToRun) "Ready to write offline" else "Load your offline story model",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            text = if (readyToRun) "What story should we write?" else "Load an offline model",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = if (readyToRun) {
                 if (selectedLanguage.requiresTranslation) {
-                    "Write in ${selectedLanguage.displayName}. StoryPLE translates locally via ML Kit, generates with your offline model, and translates back."
+                    "Type naturally in ${selectedLanguage.displayName}. StoryPLE silently plans characters and state before writing in clear, translatable prose."
                 } else {
-                    "Pick a starter below or write a prompt, then tap Generate to create a complete story offline."
+                    "Type any messy or short idea below. StoryPLE silently locks names, objects, and rules before writing."
                 }
             } else {
-                "Download LFM2-1.2B (731 MB) or BitNet b1.58-2B (1.19 GB), or import a local .gguf file in Models. No weights are bundled in the APK."
+                "Download LFM2-1.2B (731 MB) or BitNet b1.58-2B (1.19 GB), or import a local .gguf file in Models."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
+
         if (readyToRun) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 StarterPrompts.forEachIndexed { idx, starter ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onPickStarter(starter) }
                             .testTag("starter_prompt_$idx"),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Text(
-                            text = "“$starter”",
-                            style = StoryProseStyle.copy(
-                                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight,
-                            ),
+                            text = starter,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         )
                     }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    FilterChip(
+                        selected = hasCustomInstructions,
+                        onClick = onOpenInstructions,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.EditNote,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (hasCustomInstructions) {
+                                    "Edit system instructions"
+                                } else {
+                                    "Add system instructions"
+                                },
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
                 }
             }
         } else {
@@ -1047,71 +1112,6 @@ private fun EmptyStoryCanvas(
 }
 
 @Composable
-private fun StreamingStoryText(
-    text: String,
-    isStreaming: Boolean,
-    stage: GenerationStage,
-) {
-    val infinite = rememberInfiniteTransition(label = "cursor")
-    val cursorAlpha by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.15f,
-        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "cursor_alpha",
-    )
-
-    val primaryColor = MaterialTheme.colorScheme.onSurface
-    val cursorColor = MaterialTheme.colorScheme.primary
-
-    val annotated = remember(text, isStreaming, primaryColor, cursorColor) {
-        buildAnnotatedString {
-            withStyle(SpanStyle(color = primaryColor)) {
-                append(text)
-            }
-            if (isStreaming) {
-                withStyle(SpanStyle(color = cursorColor.copy(alpha = cursorAlpha))) {
-                    append(if (text.isEmpty()) "▍" else " ▍")
-                }
-            }
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (text.isNotEmpty()) {
-            Text(
-                text = annotated,
-                style = StoryProseStyle,
-            )
-        }
-        AnimatedVisibility(
-            visible = isStreaming && (
-                text.isEmpty() ||
-                    stage == GenerationStage.TRANSLATING_PROMPT ||
-                    stage == GenerationStage.PLANNING_SCENE ||
-                    stage == GenerationStage.TRANSLATING_STORY ||
-                    stage == GenerationStage.LOADING_MODEL
-                ),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = if (stage != GenerationStage.IDLE) stage.label else "Writing story…",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun StatusDot(active: Boolean, ready: Boolean) {
     val color = when {
         active -> MaterialTheme.colorScheme.primary
@@ -1121,7 +1121,6 @@ private fun StatusDot(active: Boolean, ready: Boolean) {
     Box(
         modifier = Modifier
             .size(8.dp)
-            .alpha(if (active) 1f else 0.9f)
             .background(color, CircleShape),
     )
 }
@@ -1139,412 +1138,6 @@ fun FormatPill(text: String, isInt8: Boolean) {
             style = MaterialTheme.typography.labelSmall,
             color = fg,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-    }
-}
-
-private val TemperaturePresets = listOf(
-    "Greedy" to 0.0f,
-    "Focused" to 0.40f,
-    "Balanced" to 0.65f,
-    "Creative" to 1.00f,
-)
-
-@Composable
-private fun InlineTemperatureControl(
-    temperature: Float,
-    enabled: Boolean,
-    onTemperatureChange: (Float) -> Unit,
-) {
-    val label = FormatUtils.temperatureLabel(temperature)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Thermostat,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Temperature",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-            ) {
-                Text(
-                    text = "${String.format(Locale.US, "%.2f", temperature)} · $label",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("studio_temperature_value"),
-                )
-            }
-        }
-
-        Slider(
-            value = temperature.coerceIn(0f, 1.5f),
-            onValueChange = { v -> onTemperatureChange(FormatUtils.normalizeTemperature(v)) },
-            valueRange = 0f..1.5f,
-            enabled = enabled,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("studio_temperature_slider"),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-            ),
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            TemperaturePresets.forEach { (presetName, presetValue) ->
-                val selected = kotlin.math.abs(temperature - presetValue) <= 0.02f
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = enabled) { onTemperatureChange(presetValue) }
-                        .testTag("temp_preset_${presetName.lowercase(Locale.US)}"),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    },
-                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = presetName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Lfm2SamplerSheetContent(
-    config: Lfm2Config,
-    onUpdate: ((Lfm2Config) -> Lfm2Config) -> Unit,
-    onRandomizeSeed: () -> Unit,
-) {
-    val maxTokenUpper = (config.ctxSize - 64).coerceAtLeast(128).toFloat()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(
-            text = "LFM2 Story Parameters",
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Text(
-            text = "Passed directly to llama.cpp with creative fiction system prompt.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Context Window (ctx_size)",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    Lfm2Constants.DEFAULT_CTX_SIZE to "1024",
-                    Lfm2Constants.EXTENDED_CTX_SIZE to "2048",
-                ).forEach { (ctxValue, label) ->
-                    val selected = config.ctxSize == ctxValue
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onUpdate { it.copy(ctxSize = ctxValue) } }
-                            .testTag("sheet_ctx_$ctxValue"),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                        },
-                        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "$label tokens",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        SliderSettingRow(
-            label = "Max Story Tokens",
-            valueText = "${config.maxTokens}",
-            value = config.maxTokens.toFloat().coerceIn(64f, maxTokenUpper),
-            range = 64f..maxTokenUpper,
-            onValueChange = { v -> onUpdate { it.copy(maxTokens = v.toInt()) } },
-            testTag = "lfm2_slider_max_tokens",
-        )
-
-        SliderSettingRow(
-            label = "Temperature",
-            valueText = if (config.temperature <= 0.01f) "0.00 (Greedy)" else String.format(Locale.US, "%.2f", config.temperature),
-            value = config.temperature,
-            range = 0f..1.5f,
-            onValueChange = { v -> onUpdate { it.copy(temperature = (v * 100).toInt() / 100f) } },
-            testTag = "lfm2_slider_temperature",
-        )
-
-        SliderSettingRow(
-            label = "Min-P",
-            valueText = String.format(Locale.US, "%.2f", config.minP),
-            value = config.minP,
-            range = 0f..0.5f,
-            onValueChange = { v -> onUpdate { it.copy(minP = (v * 100).toInt() / 100f) } },
-            testTag = "lfm2_slider_min_p",
-        )
-
-        SliderSettingRow(
-            label = "Repeat Penalty",
-            valueText = String.format(Locale.US, "%.2f", config.repeatPenalty),
-            value = config.repeatPenalty,
-            range = 1.0f..1.35f,
-            onValueChange = { v -> onUpdate { it.copy(repeatPenalty = (v * 100).toInt() / 100f) } },
-            testTag = "lfm2_slider_rep_penalty",
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = config.seed.toString(),
-                onValueChange = { txt ->
-                    val parsed = txt.filter { it.isDigit() }.toLongOrNull() ?: 0L
-                    onUpdate { it.copy(seed = parsed) }
-                },
-                label = { Text("RNG Seed") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("lfm2_seed_input"),
-                textStyle = MaterialTheme.typography.labelMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-            )
-            FilledTonalButton(
-                onClick = onRandomizeSeed,
-                modifier = Modifier
-                    .heightIn(min = 52.dp)
-                    .testTag("lfm2_randomize_seed_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Casino,
-                    contentDescription = stringResource(R.string.cd_random_seed),
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Shuffle")
-            }
-        }
-    }
-}
-
-@Composable
-private fun SamplerSheetContent(
-    sampler: SamplerConfig,
-    maxContextLen: Int,
-    onUpdate: ((SamplerConfig) -> SamplerConfig) -> Unit,
-    onRandomizeSeed: () -> Unit,
-) {
-    val maxTokenUpper = maxContextLen.coerceIn(64, 512).toFloat()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(
-            text = "Sampling Parameters",
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Text(
-            text = "Passed directly to the Rust Xorshift64* + Top-K/Top-P sampler.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        SliderSettingRow(
-            label = "Max New Tokens",
-            valueText = "${sampler.maxTokens}",
-            value = sampler.maxTokens.toFloat().coerceIn(16f, maxTokenUpper),
-            range = 16f..maxTokenUpper,
-            onValueChange = { v -> onUpdate { it.copy(maxTokens = v.toInt()) } },
-            testTag = "slider_max_tokens",
-        )
-
-        SliderSettingRow(
-            label = "Temperature",
-            valueText = if (sampler.temperature <= 0.01f) "0.00 (Greedy)" else String.format(Locale.US, "%.2f", sampler.temperature),
-            value = sampler.temperature,
-            range = 0f..1.5f,
-            onValueChange = { v -> onUpdate { it.copy(temperature = (v * 100).toInt() / 100f) } },
-            testTag = "slider_temperature",
-        )
-
-        SliderSettingRow(
-            label = "Top-K",
-            valueText = "${sampler.topK}",
-            value = sampler.topK.toFloat(),
-            range = 1f..128f,
-            onValueChange = { v -> onUpdate { it.copy(topK = v.toInt()) } },
-            testTag = "slider_top_k",
-        )
-
-        SliderSettingRow(
-            label = "Top-P (Nucleus)",
-            valueText = String.format(Locale.US, "%.2f", sampler.topP),
-            value = sampler.topP,
-            range = 0.1f..1.0f,
-            onValueChange = { v -> onUpdate { it.copy(topP = (v * 100).toInt() / 100f) } },
-            testTag = "slider_top_p",
-        )
-
-        SliderSettingRow(
-            label = "Repetition Penalty",
-            valueText = String.format(Locale.US, "%.2f", sampler.repetitionPenalty),
-            value = sampler.repetitionPenalty,
-            range = 1.0f..1.5f,
-            onValueChange = { v -> onUpdate { it.copy(repetitionPenalty = (v * 100).toInt() / 100f) } },
-            testTag = "slider_rep_penalty",
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = sampler.seed.toString(),
-                onValueChange = { txt ->
-                    val parsed = txt.filter { it.isDigit() }.toLongOrNull() ?: 0L
-                    onUpdate { it.copy(seed = parsed) }
-                },
-                label = { Text("RNG Seed") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("seed_input"),
-                textStyle = MaterialTheme.typography.labelMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-            )
-            FilledTonalButton(
-                onClick = onRandomizeSeed,
-                modifier = Modifier
-                    .heightIn(min = 52.dp)
-                    .testTag("randomize_seed_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Casino,
-                    contentDescription = stringResource(R.string.cd_random_seed),
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Shuffle")
-            }
-        }
-    }
-}
-
-@Composable
-private fun SliderSettingRow(
-    label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-    testTag: String,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = range,
-            modifier = Modifier.testTag(testTag),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-            ),
         )
     }
 }
