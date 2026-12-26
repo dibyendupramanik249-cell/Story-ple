@@ -82,6 +82,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     private var ggufDownloadJob: Job? = null
     private var bitnetDownloadJob: Job? = null
     private var generationJob: Job? = null
+    @Volatile
+    private var generationStopRequested: Boolean = false
 
     private val _uiState = MutableStateFlow(StoryUiState())
     val uiState: StateFlow<StoryUiState> = _uiState.asStateFlow()
@@ -887,6 +889,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             Lfm2NativeBridge.resetStop(activeStopFlag)
         }
+        generationStopRequested = false
+        val willRunScenePlan = !isContinuation && rawPrompt.isNotBlank()
         _uiState.update {
             it.copy(
                 isGenerating = true,
@@ -896,10 +900,13 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 generatedLanguage = language,
                 showOriginalEnglish = false,
                 loopGuardTriggered = false,
-                generationStage = if (language.requiresTranslation && (rawPrompt.isNotBlank() || storyBible.hasContent)) {
-                    GenerationStage.TRANSLATING_PROMPT
-                } else {
-                    GenerationStage.WRITING_STORY
+                generationStage = when {
+                    language.requiresTranslation && (rawPrompt.isNotBlank() || storyBible.hasContent) ->
+                        GenerationStage.TRANSLATING_PROMPT
+                    willRunScenePlan ->
+                        GenerationStage.PLANNING_SCENE
+                    else ->
+                        GenerationStage.WRITING_STORY
                 },
                 stats = GenerationStats(),
                 errorMessage = null,
@@ -934,14 +941,6 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     storyBible
                 }
-
-                val structuredPrompt = StoryCoherenceGuard.buildUserPrompt(
-                    prompt = englishPrompt,
-                    bible = englishBible,
-                    previousEnglishStory = previousEnglishStory,
-                    isContinuation = isContinuation,
-                    ctxSize = config.ctxSize,
-                )
 
                 if (isBitnet && lfm2EngineHandle != 0L) {
                     withContext(lfm2Dispatcher) { releaseLfm2EngineLocked() }
@@ -982,6 +981,101 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
+                    fun runNativeGenerate(
+                        systemPrompt: String,
+                        userPrompt: String,
+                        maxTokens: Int,
+                        temperature: Float,
+                        minP: Float,
+                        repeatPenalty: Float,
+                        callback: GenerationCallback,
+                    ): Int = if (isBitnet) {
+                        BitNetNativeBridge.generate(
+                            engineHandle = bitnetEngineHandle,
+                            stopHandle = activeStopFlag,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            maxTokens = maxTokens,
+                            temperature = temperature,
+                            minP = minP,
+                            repeatPenalty = repeatPenalty,
+                            seed = config.seed,
+                            callback = callback,
+                        )
+                    } else {
+                        Lfm2NativeBridge.generate(
+                            engineHandle = lfm2EngineHandle,
+                            stopHandle = activeStopFlag,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            maxTokens = maxTokens,
+                            temperature = temperature,
+                            minP = minP,
+                            repeatPenalty = repeatPenalty,
+                            seed = config.seed,
+                            callback = callback,
+                        )
+                    }
+
+                    // Pass 1 (hidden): rewrite pronoun-heavy user idea into an explicit character scene plan
+                    val resolvedPrompt = if (!isContinuation && englishPrompt.isNotBlank()) {
+                        _uiState.update { it.copy(generationStage = GenerationStage.PLANNING_SCENE) }
+                        val planBuilder = StringBuilder()
+                        val planCallback = object : GenerationCallback {
+                            override fun onToken(
+                                text: String,
+                                generatedTokens: Int,
+                                outputBytes: Int,
+                                elapsedMs: Long,
+                            ) {
+                                // Keep Pass 1 strictly hidden from UI state and story output
+                                planBuilder.append(stripTokensFor(engine, text))
+                            }
+                        }
+                        runNativeGenerate(
+                            systemPrompt = Lfm2Constants.SCENE_PLAN_SYSTEM_PROMPT,
+                            userPrompt = StoryCoherenceGuard.buildScenePlanPrompt(englishPrompt),
+                            maxTokens = Lfm2Constants.SCENE_PLAN_MAX_TOKENS.coerceAtMost(config.ctxSize - 64),
+                            temperature = Lfm2Constants.SCENE_PLAN_TEMPERATURE,
+                            minP = Lfm2Constants.SCENE_PLAN_MIN_P,
+                            repeatPenalty = Lfm2Constants.SCENE_PLAN_REPEAT_PENALTY,
+                            callback = planCallback,
+                        )
+                        if (generationStopRequested) {
+                            return@withContext 0
+                        }
+                        val cleanPlan = stripTokensFor(engine, planBuilder.toString())
+                        StoryCoherenceGuard.resolveScenePlan(
+                            rawPlan = cleanPlan,
+                            fallbackPrompt = englishPrompt,
+                        )
+                    } else {
+                        englishPrompt
+                    }
+
+                    val structuredPrompt = StoryCoherenceGuard.buildUserPrompt(
+                        prompt = resolvedPrompt,
+                        bible = englishBible,
+                        previousEnglishStory = previousEnglishStory,
+                        isContinuation = isContinuation,
+                        ctxSize = config.ctxSize,
+                    )
+
+                    val isTranslationMode = language.requiresTranslation
+                    val pass2SystemPrompt = if (isTranslationMode) {
+                        Lfm2Constants.TRANSLATION_STORY_SYSTEM_PROMPT
+                    } else {
+                        Lfm2Constants.ENGLISH_STORY_SYSTEM_PROMPT
+                    }
+                    val pass2Temperature = if (isTranslationMode) {
+                        Lfm2Constants.TRANSLATION_STORY_TEMPERATURE
+                    } else {
+                        Lfm2Constants.ENGLISH_STORY_TEMPERATURE
+                    }
+                    val pass2MaxTokens = Lfm2Constants.TWO_PASS_STORY_MAX_TOKENS
+                        .coerceAtMost(config.ctxSize - 64)
+
+                    // Pass 2 (visible): stream final story using the hidden Pass 1 plan
                     _uiState.update { it.copy(generationStage = GenerationStage.WRITING_STORY) }
 
                     val callback = object : GenerationCallback {
@@ -1032,45 +1126,32 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    if (isBitnet) {
-                        BitNetNativeBridge.generate(
-                            engineHandle = bitnetEngineHandle,
-                            stopHandle = activeStopFlag,
-                            systemPrompt = Lfm2Constants.STORY_SYSTEM_PROMPT,
-                            userPrompt = structuredPrompt,
-                            maxTokens = config.maxTokens,
-                            temperature = config.temperature,
-                            minP = config.minP,
-                            repeatPenalty = config.repeatPenalty,
-                            seed = config.seed,
-                            callback = callback,
-                        )
-                    } else {
-                        Lfm2NativeBridge.generate(
-                            engineHandle = lfm2EngineHandle,
-                            stopHandle = activeStopFlag,
-                            systemPrompt = Lfm2Constants.STORY_SYSTEM_PROMPT,
-                            userPrompt = structuredPrompt,
-                            maxTokens = config.maxTokens,
-                            temperature = config.temperature,
-                            minP = config.minP,
-                            repeatPenalty = config.repeatPenalty,
-                            seed = config.seed,
-                            callback = callback,
-                        )
-                    }
+                    runNativeGenerate(
+                        systemPrompt = pass2SystemPrompt,
+                        userPrompt = structuredPrompt,
+                        maxTokens = pass2MaxTokens,
+                        temperature = pass2Temperature,
+                        minP = config.minP,
+                        repeatPenalty = config.repeatPenalty,
+                        callback = callback,
+                    )
+                }
+
+                if (generationStopRequested && beatBuilder.isEmpty()) {
+                    return@runCatching Triple(0, if (isContinuation) previousEnglishStory else "", "")
                 }
 
                 val rawBeat = trimmedLoopBeat
                     ?: stripTokensFor(engine, beatBuilder.toString()).trim()
                 val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(rawBeat) else null
-                val cleanBeat = when {
+                val loopTrimmedBeat = when {
                     finalBeatCheck != null && finalBeatCheck.isLooping -> {
                         loopStopped = true
                         finalBeatCheck.trimmedText
                     }
                     else -> rawBeat
                 }.trim()
+                val cleanBeat = StoryCoherenceGuard.trimToLastCompleteSentence(loopTrimmedBeat)
 
                 val finalEnglish = if (isContinuation) {
                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
@@ -1322,6 +1403,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopGeneration() {
+        generationStopRequested = true
         Lfm2NativeBridge.triggerStop(lfm2StopFlag)
         BitNetNativeBridge.triggerStop(bitnetStopFlag)
         StoryNativeBridge.triggerStop(rustStopFlag)

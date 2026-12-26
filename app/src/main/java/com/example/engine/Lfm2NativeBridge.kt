@@ -17,15 +17,32 @@ object Lfm2Constants {
         "https://huggingface.co/LiquidAI/LFM2-1.2B-GGUF/resolve/main/LFM2-1.2B-Q4_K_M.gguf"
     const val EXPECTED_MODEL_BYTES = 730_893_248L
 
-    const val STORY_SYSTEM_PROMPT =
-        "You are a creative fiction writer. Write vivid, engaging, complete story prose. Track every character's name, role, traits, location, and possessions accurately. Repeat character names instead of ambiguous pronouns (he/she/they/it) whenever two or more characters or objects share a scene. Keep physical cause and effect clear and never repeat sentences or phrases. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
+    const val SCENE_PLAN_SYSTEM_PROMPT =
+        "You are a careful scene planner. Output only the requested character list and rewritten 2-sentence plan. Do not write the story."
 
-    const val DEFAULT_TEMPERATURE = 0.62f
+    const val ENGLISH_STORY_SYSTEM_PROMPT =
+        "You are a grounded creative storyteller. Write vivid, engaging, cohesive story prose based on the scene plan. Keep every character explicitly named instead of using ambiguous pronouns (he/she/they/it) whenever two or more characters or objects share a scene. Describe physical objects literally and consistently, maintain clear cause and effect, never repeat sentences or phrases, and finish with a complete ending sentence. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
+
+    const val TRANSLATION_STORY_SYSTEM_PROMPT =
+        "You are a clear, grounded storyteller writing for translation. Use simple everyday English words and short sentences. Repeat character names clearly instead of pronouns like he, she, her, him, or it. Describe objects literally and keep every fact consistent. Avoid idioms, metaphors, and repeated sentences. Finish with a complete ending sentence. Output pure story prose only. No explanations, no notes, no markdown headers, no code."
+
+    const val STORY_SYSTEM_PROMPT = ENGLISH_STORY_SYSTEM_PROMPT
+
+    const val SCENE_PLAN_MAX_TOKENS = 120
+    const val SCENE_PLAN_TEMPERATURE = 0.2f
+    const val SCENE_PLAN_MIN_P = 0.05f
+    const val SCENE_PLAN_REPEAT_PENALTY = 1.10f
+
+    const val ENGLISH_STORY_TEMPERATURE = 0.55f
+    const val TRANSLATION_STORY_TEMPERATURE = 0.35f
+    const val TWO_PASS_STORY_MAX_TOKENS = 450
+
+    const val DEFAULT_TEMPERATURE = 0.55f
     const val DEFAULT_MIN_P = 0.12f
     const val DEFAULT_REPEAT_PENALTY = 1.14f
     const val DEFAULT_CTX_SIZE = 1024
     const val EXTENDED_CTX_SIZE = 2048
-    const val DEFAULT_MAX_TOKENS = 512
+    const val DEFAULT_MAX_TOKENS = 450
 
     private val CONTROL_TOKEN_REGEX = Regex(
         pattern = "<\\|im_start\\|>|<\\|im_end\\|>|<\\|startoftext\\|>|<\\|endoftext\\|>",

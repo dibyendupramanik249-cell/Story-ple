@@ -96,7 +96,8 @@ enum class GenerationStage(val label: String) {
     IDLE(""),
     LOADING_MODEL("Loading model…"),
     TRANSLATING_PROMPT("Translating prompt…"),
-    WRITING_STORY("Writing story…"),
+    PLANNING_SCENE("Planning scene..."),
+    WRITING_STORY("Writing story..."),
     TRANSLATING_STORY("Translating story…"),
 }
 

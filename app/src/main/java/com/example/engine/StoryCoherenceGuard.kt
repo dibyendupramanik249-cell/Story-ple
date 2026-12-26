@@ -197,6 +197,51 @@ object StoryCoherenceGuard {
         return "$cleanExisting\n\n$cleanNext"
     }
 
+    /**
+     * Builds the hidden Pass 1 scene-planning prompt that resolves pronouns into
+     * explicit character names or roles before story generation.
+     */
+    fun buildScenePlanPrompt(userPrompt: String): String =
+        "List the characters and rewrite the idea below in 2 short sentences using exact names or roles instead of pronouns like she, her, he, him, or it. Only output the rewritten plan.\n\nIdea: ${userPrompt.trim()}"
+
+    /**
+     * Returns the cleaned Pass 1 plan when usable, or falls back to the original
+     * prompt if Pass 1 returned blank or overly short text.
+     */
+    fun resolveScenePlan(rawPlan: String, fallbackPrompt: String): String {
+        val cleanPlan = rawPlan.trim()
+        val wordCount = WORD_REGEX.findAll(cleanPlan).count()
+        return if (cleanPlan.length >= 20 && wordCount >= 4) {
+            cleanPlan
+        } else {
+            fallbackPrompt.trim()
+        }
+    }
+
+    /**
+     * Trims generated story text back to the last '.', '!', or '?' if it cuts off
+     * mid-sentence (keeping an immediately trailing closing quote/paren).
+     * Leaves text intact if no sentence-ending punctuation is present.
+     */
+    fun trimToLastCompleteSentence(text: String): String {
+        val trimmed = text.trimEnd()
+        if (trimmed.isEmpty()) return ""
+        val lastEnd = maxOf(
+            trimmed.lastIndexOf('.'),
+            trimmed.lastIndexOf('!'),
+            trimmed.lastIndexOf('?'),
+        )
+        if (lastEnd < 0) return trimmed
+        if (lastEnd == trimmed.lastIndex) return trimmed
+        if (lastEnd == trimmed.lastIndex - 1) {
+            val closing = trimmed.last()
+            if (closing == '"' || closing == '\'' || closing == '\u201D' || closing == '\u2019' || closing == ')') {
+                return trimmed
+            }
+        }
+        return trimmed.substring(0, lastEnd + 1).trimEnd()
+    }
+
     private fun trimStoryTail(story: String, maxChars: Int): String {
         if (story.length <= maxChars) return story
         val roughStart = story.length - maxChars

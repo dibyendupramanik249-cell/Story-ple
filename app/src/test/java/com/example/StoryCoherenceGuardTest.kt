@@ -78,4 +78,47 @@ class StoryCoherenceGuardTest {
             stitched,
         )
     }
+
+    @Test
+    fun scenePlanPromptContainsExactInstructionAndUserIdea() {
+        val prompt = StoryCoherenceGuard.buildScenePlanPrompt("  she told her she lost it  ")
+        assertEquals(
+            "List the characters and rewrite the idea below in 2 short sentences using exact names or roles instead of pronouns like she, her, he, him, or it. Only output the rewritten plan.\n\nIdea: she told her she lost it",
+            prompt,
+        )
+    }
+
+    @Test
+    fun resolveScenePlanFallsBackWhenBlankOrShort() {
+        val idea = "Maya gave Leo the brass key."
+        assertEquals(idea, StoryCoherenceGuard.resolveScenePlan("", idea))
+        assertEquals(idea, StoryCoherenceGuard.resolveScenePlan("   ", idea))
+        assertEquals(idea, StoryCoherenceGuard.resolveScenePlan("Maya Leo.", idea))
+
+        val plan = "Characters: Maya, Leo.\nMaya handed the brass key to Leo at the dock."
+        assertEquals(plan, StoryCoherenceGuard.resolveScenePlan(plan, idea))
+    }
+
+    @Test
+    fun trimToLastCompleteSentenceHandlesCutoffAndCompleteEndings() {
+        assertEquals(
+            "Maya opened the door. Cold air rushed inside.",
+            StoryCoherenceGuard.trimToLastCompleteSentence(
+                "Maya opened the door. Cold air rushed inside. Then Maya saw the",
+            ),
+        )
+        assertEquals(
+            "\"Watch out!\"",
+            StoryCoherenceGuard.trimToLastCompleteSentence("\"Watch out!\""),
+        )
+        assertEquals(
+            "Maya ran?",
+            StoryCoherenceGuard.trimToLastCompleteSentence("Maya ran?   "),
+        )
+        assertEquals(
+            "Fragment with no ending",
+            StoryCoherenceGuard.trimToLastCompleteSentence("Fragment with no ending"),
+        )
+        assertEquals("", StoryCoherenceGuard.trimToLastCompleteSentence("   "))
+    }
 }

@@ -1087,6 +1087,7 @@ private fun StreamingStoryText(
             visible = isStreaming && (
                 text.isEmpty() ||
                     stage == GenerationStage.TRANSLATING_PROMPT ||
+                    stage == GenerationStage.PLANNING_SCENE ||
                     stage == GenerationStage.TRANSLATING_STORY ||
                     stage == GenerationStage.LOADING_MODEL
                 ),
