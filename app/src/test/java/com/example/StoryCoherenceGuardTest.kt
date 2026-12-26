@@ -217,5 +217,15 @@ class StoryCoherenceGuardTest {
 
         val plain = "Maya lifted the brass lantern."
         assertEquals(plain, StoryCoherenceGuard.stripReasoningTags(plain))
+
+        val orphanClose = "Quick mental plan here.\n</think>\n\nMaya opened the harbor gate."
+        assertEquals(
+            "Maya opened the harbor gate.",
+            StoryCoherenceGuard.stripReasoningTags(orphanClose),
+        )
+
+        assertTrue(StoryCoherenceGuard.isInsideUnclosedThink("<think>Still reasoning..."))
+        assertFalse(StoryCoherenceGuard.isInsideUnclosedThink("<think>Done.</think>Story here."))
+        assertFalse(StoryCoherenceGuard.isInsideUnclosedThink("Plain story with no tags."))
     }
 }

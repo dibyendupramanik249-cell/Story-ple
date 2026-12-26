@@ -667,6 +667,7 @@ private fun AssistantChatBubble(
                         displayed.isEmpty() ||
                             stage == GenerationStage.TRANSLATING_PROMPT ||
                             stage == GenerationStage.PLANNING_SCENE ||
+                            stage == GenerationStage.THINKING ||
                             stage == GenerationStage.TRANSLATING_STORY ||
                             stage == GenerationStage.LOADING_MODEL
                         ),
@@ -680,8 +681,13 @@ private fun AssistantChatBubble(
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        val stageLabel = if (stage != GenerationStage.IDLE) stage.label else "Writing story..."
                         Text(
-                            text = if (stage != GenerationStage.IDLE) stage.label else "Writing story...",
+                            text = if (displayed.isEmpty() && message.tokensGenerated > 0) {
+                                "$stageLabel · ${message.tokensGenerated} tok"
+                            } else {
+                                stageLabel
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -1004,6 +1004,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             var loopStopped = false
             var trimmedLoopBeat: String? = null
             var updatedWorldState = previousWorldState
+            var sawUnclosedThink = false
+            var lastRawGenerated = 0
 
             runCatching {
                 val englishPrompt = if (language.requiresTranslation && rawPrompt.isNotBlank()) {
@@ -1154,7 +1156,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val structuredPrompt = StoryCoherenceGuard.buildGroundedPass2Prompt(
                         resolvedPlan = resolvedPrompt,
-                        originalUserPrompt = englishPrompt,
+                        originalUserPrompt = effectivePrompt,
                         bible = englishBible,
                         worldState = updatedWorldState,
                         previousEnglishStory = previousEnglishStory,
@@ -1169,8 +1171,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         Lfm2Constants.ENGLISH_STORY_TEMPERATURE
                     }
-                    val pass2MaxTokens = Lfm2Constants.TWO_PASS_STORY_MAX_TOKENS
-                        .coerceAtMost(config.ctxSize - 64)
+                    val pass2MaxTokens = Lfm2Constants.TWO_PASS_THINKING_MAX_TOKENS
+                        .coerceAtMost((config.ctxSize - 64).coerceAtLeast(64))
 
                     // Pass 2 (visible): stream grounded story into the assistant chat bubble
                     _uiState.update { it.copy(generationStage = GenerationStage.WRITING_STORY) }
@@ -1186,14 +1188,15 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                             beatBuilder.append(cleaned)
                             lastOutputBytes = outputBytes
                             lastElapsedMs = elapsedMs
+                            lastRawGenerated = generatedTokens
 
-                            if (!loopStopped && elapsedMs - lastLoopCheckMs >= 160L && beatBuilder.length >= 64) {
+                            val fullStrippedTokens = stripTokensFor(engine, beatBuilder.toString())
+                            val thinkingNow = StoryCoherenceGuard.isInsideUnclosedThink(fullStrippedTokens)
+                            val withoutThink = StoryCoherenceGuard.stripReasoningTags(fullStrippedTokens)
+
+                            if (!loopStopped && elapsedMs - lastLoopCheckMs >= 160L && withoutThink.length >= 64) {
                                 lastLoopCheckMs = elapsedMs
-                                val check = StoryCoherenceGuard.checkForLoop(
-                                    StoryCoherenceGuard.stripReasoningTags(
-                                        stripTokensFor(engine, beatBuilder.toString()),
-                                    ),
-                                )
+                                val check = StoryCoherenceGuard.checkForLoop(withoutThink)
                                 if (check.isLooping) {
                                     loopStopped = true
                                     trimmedLoopBeat = check.trimmedText
@@ -1208,18 +1211,20 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
                             if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
                                 lastUiEmitMs = elapsedMs
-                                val beatSnapshot = StoryCoherenceGuard.stripLeakedScaffoldHeaders(
-                                    StoryCoherenceGuard.stripReasoningTags(
-                                        stripTokensFor(engine, beatBuilder.toString()),
-                                    ),
-                                )
+                                val beatSnapshot = StoryCoherenceGuard.stripLeakedScaffoldHeaders(withoutThink)
                                 val combinedSnapshot = if (isContinuation) {
                                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, beatSnapshot)
                                 } else {
                                     beatSnapshot
                                 }
+                                val nextStage = if (thinkingNow && beatSnapshot.isEmpty()) {
+                                    GenerationStage.THINKING
+                                } else {
+                                    GenerationStage.WRITING_STORY
+                                }
                                 _uiState.update { current ->
                                     current.copy(
+                                        generationStage = nextStage,
                                         chatMessages = current.chatMessages.map { msg ->
                                             if (msg.id == assistantMsgId) {
                                                 msg.copy(
@@ -1241,7 +1246,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    runNativeGenerate(
+                    val firstPassTokens = runNativeGenerate(
                         systemPrompt = pass2SystemPrompt,
                         userPrompt = structuredPrompt,
                         maxTokens = pass2MaxTokens,
@@ -1250,16 +1255,60 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         repeatPenalty = config.repeatPenalty,
                         callback = callback,
                     )
+
+                    val firstPassRaw = stripTokensFor(engine, beatBuilder.toString())
+                    val firstPassVisible = StoryCoherenceGuard.stripLeakedScaffoldHeaders(
+                        StoryCoherenceGuard.stripReasoningTags(firstPassRaw),
+                    ).trim()
+                    sawUnclosedThink = StoryCoherenceGuard.isInsideUnclosedThink(firstPassRaw)
+                    Log.d(
+                        "StoryPLE",
+                        "PASS2_DONE tokens=$firstPassTokens rawLen=${firstPassRaw.length} visibleLen=${firstPassVisible.length} unclosedThink=$sawUnclosedThink",
+                    )
+
+                    // If Pass 2 spent its budget inside <think> and produced no visible story,
+                    // retry once with a compact prompt to free context tokens for the story.
+                    if (firstPassVisible.isEmpty() && !generationStopRequested && firstPassRaw.isNotBlank()) {
+                        beatBuilder.setLength(0)
+                        lastUiEmitMs = 0L
+                        lastLoopCheckMs = 0L
+                        loopStopped = false
+                        trimmedLoopBeat = null
+                        _uiState.update { it.copy(generationStage = GenerationStage.WRITING_STORY) }
+                        val compactPrompt = if (effectivePrompt.isNotBlank()) {
+                            "Write a short grounded story ending on a complete sentence about: $effectivePrompt"
+                        } else {
+                            "Continue the story in a few grounded sentences ending on a complete sentence."
+                        }
+                        val retryTokens = runNativeGenerate(
+                            systemPrompt = "You are a concise grounded storyteller. Keep any internal thinking very brief (under 2 short lines), then immediately write the story prose.",
+                            userPrompt = compactPrompt,
+                            maxTokens = pass2MaxTokens,
+                            temperature = pass2Temperature,
+                            minP = config.minP,
+                            repeatPenalty = config.repeatPenalty,
+                            callback = callback,
+                        )
+                        val retryRaw = stripTokensFor(engine, beatBuilder.toString())
+                        sawUnclosedThink = StoryCoherenceGuard.isInsideUnclosedThink(retryRaw)
+                        Log.d(
+                            "StoryPLE",
+                            "PASS2_RETRY_DONE tokens=$retryTokens rawLen=${retryRaw.length} unclosedThink=$sawUnclosedThink",
+                        )
+                        retryTokens
+                    } else {
+                        firstPassTokens
+                    }
                 }
 
-                if (generationStopRequested && beatBuilder.isEmpty()) {
+                val cleanedAfterStrip = StoryCoherenceGuard.stripReasoningTags(
+                    stripTokensFor(engine, beatBuilder.toString()),
+                ).trim()
+                if (generationStopRequested && cleanedAfterStrip.isEmpty()) {
                     return@runCatching Triple(0, "", "")
                 }
 
-                val rawBeat = trimmedLoopBeat
-                    ?: StoryCoherenceGuard.stripReasoningTags(
-                        stripTokensFor(engine, beatBuilder.toString()),
-                    ).trim()
+                val rawBeat = trimmedLoopBeat ?: cleanedAfterStrip
                 val headerCleanedBeat = StoryCoherenceGuard.stripLeakedScaffoldHeaders(rawBeat)
                 val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(headerCleanedBeat) else null
                 val loopTrimmedBeat = when {
@@ -1303,20 +1352,33 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 Triple(totalTokens, cleanBeat, beatTranslated)
             }.onSuccess { (totalTokens, cleanBeat, beatTranslated) ->
                 val stoppedEmpty = generationStopRequested && cleanBeat.isEmpty()
+                val failedEmpty = !generationStopRequested && cleanBeat.isEmpty()
+                val dropEmptyBubble = stoppedEmpty || failedEmpty
+                val emptyError = if (failedEmpty) {
+                    if (sawUnclosedThink) {
+                        "Model spent all tokens inside <think> before writing the story ($lastRawGenerated tok). Raise Context Size to 2048 in sampler settings or switch to a non-thinking model."
+                    } else {
+                        "Model returned blank output ($lastRawGenerated tok). Try generating again or raising Context Size in sampler settings."
+                    }
+                } else {
+                    null
+                }
                 val finalEnglish = when {
-                    stoppedEmpty -> if (isContinuation) previousEnglishStory else ""
+                    dropEmptyBubble -> if (isContinuation) previousEnglishStory else ""
                     isContinuation -> StoryCoherenceGuard.stitchContinuation(previousEnglishStory, cleanBeat)
                     else -> cleanBeat
                 }
                 val finalTranslated = when {
-                    stoppedEmpty -> previousTranslatedStory
+                    dropEmptyBubble -> previousTranslatedStory
                     isContinuation && previousTranslatedStory.isNotBlank() && beatTranslated.isNotBlank() ->
                         "$previousTranslatedStory\n\n$beatTranslated"
                     else -> beatTranslated
                 }
                 _uiState.update { current ->
-                    val updatedMsgs = if (stoppedEmpty) {
-                        current.chatMessages.filterNot { it.id == assistantMsgId || it.id == userMsgId }
+                    val updatedMsgs = if (dropEmptyBubble) {
+                        current.chatMessages.filterNot {
+                            it.id == assistantMsgId || (stoppedEmpty && it.id == userMsgId)
+                        }
                     } else {
                         current.chatMessages.map { msg ->
                             if (msg.id == assistantMsgId) {
@@ -1338,13 +1400,14 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         isGenerating = false,
                         activeStreamingMessageId = null,
                         generationStage = GenerationStage.IDLE,
-                        hiddenWorldState = if (stoppedEmpty) previousWorldState else updatedWorldState,
+                        hiddenWorldState = if (dropEmptyBubble) previousWorldState else updatedWorldState,
                         chatMessages = updatedMsgs,
                         generatedEnglishStory = finalEnglish,
                         generatedTranslatedStory = finalTranslated,
                         generatedContinuation = finalTranslated.ifEmpty { finalEnglish },
                         showOriginalEnglish = false,
                         loopGuardTriggered = loopStopped,
+                        errorMessage = emptyError,
                         statusMessage = if (loopStopped) "Loop guard trimmed repetition cleanly" else null,
                         stats = GenerationStats(
                             tokensGenerated = totalTokens.coerceAtLeast(current.stats.tokensGenerated),

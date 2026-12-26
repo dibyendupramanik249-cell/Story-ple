@@ -48,15 +48,36 @@ object StoryCoherenceGuard {
         options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
 
+    private val ORPHAN_CLOSE_THINK_REGEX = Regex(
+        pattern = ".*</think>",
+        options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+
     /**
-     * Strips complete `<think>...</think>` reasoning blocks and drops any
-     * trailing unclosed `<think>...` block if generation was cut off mid-thought.
+     * Strips complete `<think>...</think>` reasoning blocks, drops any orphan
+     * prefix before a stray `</think>`, and drops any trailing unclosed `<think>...`
+     * block if generation was cut off mid-thought.
      */
     fun stripReasoningTags(text: String): String {
-        if (!text.contains("<think", ignoreCase = true)) return text
+        val hasOpen = text.contains("<think", ignoreCase = true)
+        val hasClose = text.contains("</think>", ignoreCase = true)
+        if (!hasOpen && !hasClose) return text
+        var result = THINK_BLOCK_REGEX.replace(text, "")
+        if (result.contains("</think>", ignoreCase = true)) {
+            result = ORPHAN_CLOSE_THINK_REGEX.replace(result, "")
+        }
+        result = UNCLOSED_THINK_REGEX.replace(result, "")
+        return result.trimStart()
+    }
+
+    /**
+     * Returns true while a model has emitted an opening `<think>` tag that has
+     * not yet been closed with `</think>`.
+     */
+    fun isInsideUnclosedThink(text: String): Boolean {
+        if (!text.contains("<think", ignoreCase = true)) return false
         val withoutClosed = THINK_BLOCK_REGEX.replace(text, "")
-        val withoutUnclosed = UNCLOSED_THINK_REGEX.replace(withoutClosed, "")
-        return withoutUnclosed.trimStart()
+        return withoutClosed.contains("<think", ignoreCase = true)
     }
 
     /**

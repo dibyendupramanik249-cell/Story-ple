@@ -46,6 +46,7 @@ object Lfm2Constants {
     const val ENGLISH_STORY_TEMPERATURE = 0.55f
     const val TRANSLATION_STORY_TEMPERATURE = 0.35f
     const val TWO_PASS_STORY_MAX_TOKENS = 450
+    const val TWO_PASS_THINKING_MAX_TOKENS = 768
 
     const val DEFAULT_TEMPERATURE = 0.55f
     const val DEFAULT_MIN_P = 0.12f
