@@ -184,4 +184,38 @@ class StoryCoherenceGuardTest {
         )
         assertEquals("", StoryCoherenceGuard.trimToLastCompleteSentence("   "))
     }
+
+    @Test
+    fun stripReasoningTagsRemovesCompleteAndUnclosedThinkBlocks() {
+        val withComplete = """
+            <think>
+            Identify characters: Maya and Leo.
+            Replace pronouns carefully.
+            </think>
+            CHARACTERS: Maya, Leo
+            LOCATION: Pier
+        """.trimIndent()
+        assertEquals(
+            "CHARACTERS: Maya, Leo\nLOCATION: Pier",
+            StoryCoherenceGuard.stripReasoningTags(withComplete),
+        )
+
+        val withUnclosed = "Maya opened the gate. <think>Wait, she should not"
+        assertEquals(
+            "Maya opened the gate. ",
+            StoryCoherenceGuard.stripReasoningTags(withUnclosed),
+        )
+
+        val onlyUnclosed = "<think>Thinking forever without closing"
+        assertEquals("", StoryCoherenceGuard.stripReasoningTags(onlyUnclosed))
+
+        val withMultiple = "<THINK>first</THINK>Maya ran. <think>second</think>Leo followed."
+        assertEquals(
+            "Maya ran. Leo followed.",
+            StoryCoherenceGuard.stripReasoningTags(withMultiple),
+        )
+
+        val plain = "Maya lifted the brass lantern."
+        assertEquals(plain, StoryCoherenceGuard.stripReasoningTags(plain))
+    }
 }

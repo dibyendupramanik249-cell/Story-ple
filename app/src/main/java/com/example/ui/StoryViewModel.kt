@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DownloadCancelledException
@@ -1099,7 +1100,8 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     // Pass 1 (hidden): extract World State card + pronoun-free 2-sentence plan
-                    val resolvedPrompt = if (englishPrompt.isNotBlank()) {
+                    val effectivePrompt = englishPrompt.ifBlank { rawPrompt }
+                    val resolvedPrompt = if (effectivePrompt.isNotBlank()) {
                         _uiState.update { it.copy(generationStage = GenerationStage.PLANNING_SCENE) }
                         val planBuilder = StringBuilder()
                         val planCallback = object : GenerationCallback {
@@ -1113,13 +1115,15 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                                 planBuilder.append(stripTokensFor(engine, text))
                             }
                         }
+                        val pass1Prompt = StoryCoherenceGuard.buildScenePlanPrompt(
+                            userPrompt = effectivePrompt,
+                            previousWorldState = previousWorldState,
+                            bible = englishBible,
+                        )
+                        Log.d("StoryPLE", "PASS1_PROMPT: $pass1Prompt")
                         runNativeGenerate(
                             systemPrompt = Lfm2Constants.SCENE_PLAN_SYSTEM_PROMPT,
-                            userPrompt = StoryCoherenceGuard.buildScenePlanPrompt(
-                                userPrompt = englishPrompt,
-                                previousWorldState = previousWorldState,
-                                bible = englishBible,
-                            ),
+                            userPrompt = pass1Prompt,
                             maxTokens = Lfm2Constants.SCENE_PLAN_MAX_TOKENS.coerceAtMost(config.ctxSize - 64),
                             temperature = Lfm2Constants.SCENE_PLAN_TEMPERATURE,
                             minP = Lfm2Constants.SCENE_PLAN_MIN_P,
@@ -1129,14 +1133,16 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                         if (generationStopRequested) {
                             return@withContext 0
                         }
-                        val cleanPlan = stripTokensFor(engine, planBuilder.toString())
+                        val cleanPlan = StoryCoherenceGuard.stripReasoningTags(
+                            stripTokensFor(engine, planBuilder.toString()),
+                        )
                         updatedWorldState = StoryCoherenceGuard.extractWorldState(cleanPlan, previousWorldState)
                         StoryCoherenceGuard.resolveScenePlan(
                             rawPlan = cleanPlan,
-                            fallbackPrompt = englishPrompt,
+                            fallbackPrompt = effectivePrompt,
                         )
                     } else {
-                        englishPrompt
+                        effectivePrompt
                     }
 
                     val isTranslationMode = language.requiresTranslation
@@ -1184,7 +1190,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                             if (!loopStopped && elapsedMs - lastLoopCheckMs >= 160L && beatBuilder.length >= 64) {
                                 lastLoopCheckMs = elapsedMs
                                 val check = StoryCoherenceGuard.checkForLoop(
-                                    stripTokensFor(engine, beatBuilder.toString()),
+                                    StoryCoherenceGuard.stripReasoningTags(
+                                        stripTokensFor(engine, beatBuilder.toString()),
+                                    ),
                                 )
                                 if (check.isLooping) {
                                     loopStopped = true
@@ -1201,7 +1209,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                             if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
                                 lastUiEmitMs = elapsedMs
                                 val beatSnapshot = StoryCoherenceGuard.stripLeakedScaffoldHeaders(
-                                    stripTokensFor(engine, beatBuilder.toString()),
+                                    StoryCoherenceGuard.stripReasoningTags(
+                                        stripTokensFor(engine, beatBuilder.toString()),
+                                    ),
                                 )
                                 val combinedSnapshot = if (isContinuation) {
                                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, beatSnapshot)
@@ -1247,7 +1257,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val rawBeat = trimmedLoopBeat
-                    ?: stripTokensFor(engine, beatBuilder.toString()).trim()
+                    ?: StoryCoherenceGuard.stripReasoningTags(
+                        stripTokensFor(engine, beatBuilder.toString()),
+                    ).trim()
                 val headerCleanedBeat = StoryCoherenceGuard.stripLeakedScaffoldHeaders(rawBeat)
                 val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(headerCleanedBeat) else null
                 val loopTrimmedBeat = when {
@@ -1343,7 +1355,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 val rawBeat = StoryCoherenceGuard.stripLeakedScaffoldHeaders(
-                    trimmedLoopBeat ?: stripTokensFor(engine, beatBuilder.toString()).trim(),
+                    trimmedLoopBeat ?: StoryCoherenceGuard.stripReasoningTags(
+                        stripTokensFor(engine, beatBuilder.toString()),
+                    ).trim(),
                 )
                 val fallbackEnglish = if (isContinuation) {
                     StoryCoherenceGuard.stitchContinuation(previousEnglishStory, rawBeat)
@@ -1515,7 +1529,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
                                 if (!loopStopped && elapsedMs - lastLoopCheckMs >= 160L && sb.length >= 64) {
                                     lastLoopCheckMs = elapsedMs
-                                    val check = StoryCoherenceGuard.checkForLoop(sb.toString())
+                                    val check = StoryCoherenceGuard.checkForLoop(
+                                        StoryCoherenceGuard.stripReasoningTags(sb.toString()),
+                                    )
                                     if (check.isLooping) {
                                         loopStopped = true
                                         trimmedLoopBeat = check.trimmedText
@@ -1526,7 +1542,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
 
                                 if (generatedTokens == 1 || elapsedMs - lastUiEmitMs >= 32L) {
                                     lastUiEmitMs = elapsedMs
-                                    val beatSnapshot = sb.toString()
+                                    val beatSnapshot = StoryCoherenceGuard.stripReasoningTags(sb.toString())
                                     val combined = if (isContinuation) {
                                         StoryCoherenceGuard.stitchContinuation(previousEnglishStory, beatSnapshot)
                                     } else {
@@ -1557,7 +1573,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val rawBeat = trimmedLoopBeat ?: Lfm2Constants.stripControlTokens(sb.toString()).trim()
+                val rawBeat = trimmedLoopBeat ?: StoryCoherenceGuard.stripReasoningTags(
+                    Lfm2Constants.stripControlTokens(sb.toString()),
+                ).trim()
                 val finalBeatCheck = if (!loopStopped) StoryCoherenceGuard.checkForLoop(rawBeat) else null
                 val loopTrimmedBeat = when {
                     finalBeatCheck != null && finalBeatCheck.isLooping -> {

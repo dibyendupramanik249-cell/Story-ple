@@ -39,6 +39,25 @@ data class LoopCheckResult(
 object StoryCoherenceGuard {
     private val WORD_REGEX = Regex("[\\p{L}\\p{N}']+")
     private val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?\\n])\\s+")
+    private val THINK_BLOCK_REGEX = Regex(
+        pattern = "<think>.*?</think>",
+        options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+    private val UNCLOSED_THINK_REGEX = Regex(
+        pattern = "<think>.*",
+        options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+
+    /**
+     * Strips complete `<think>...</think>` reasoning blocks and drops any
+     * trailing unclosed `<think>...` block if generation was cut off mid-thought.
+     */
+    fun stripReasoningTags(text: String): String {
+        if (!text.contains("<think", ignoreCase = true)) return text
+        val withoutClosed = THINK_BLOCK_REGEX.replace(text, "")
+        val withoutUnclosed = UNCLOSED_THINK_REGEX.replace(withoutClosed, "")
+        return withoutUnclosed.trimStart()
+    }
 
     /**
      * Detects exact/near-exact repeated sentences, immediate phrase loops,

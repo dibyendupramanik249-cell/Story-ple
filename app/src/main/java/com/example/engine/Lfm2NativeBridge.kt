@@ -38,7 +38,7 @@ object Lfm2Constants {
 
     const val STORY_SYSTEM_PROMPT = ENGLISH_STORY_SYSTEM_PROMPT
 
-    const val SCENE_PLAN_MAX_TOKENS = 160
+    const val SCENE_PLAN_MAX_TOKENS = 250
     const val SCENE_PLAN_TEMPERATURE = 0.2f
     const val SCENE_PLAN_MIN_P = 0.05f
     const val SCENE_PLAN_REPEAT_PENALTY = 1.10f
